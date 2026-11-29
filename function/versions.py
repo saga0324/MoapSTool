@@ -1,0 +1,163 @@
+from common.cli import run_cli, ArgumentParser, add_protocol_argument
+from common.io import console, save_log
+from common.cli import add_usb_arguments, require_usb_ids, add_sharp_serial_arguments, sharp_serial_options
+from protocol.shtestmode.client import local_frame
+from protocol.makercmd.version import VERSION_SELECTORS, format_version_block, parse_version, version_request
+import contextlib
+from pathlib import Path
+import sys
+import time
+import tempfile
+
+ROOT = Path(__file__).resolve().parent
+
+
+def sharp_versions(a):
+    import function.sharp_maker as sh
+    require_usb_ids(a)
+    protocol = getattr(a, 'protocol', None) or 'G5'
+    client = sh.make_client(a.output / "queries", a.timeout, vid=a.vid, pid=a.pid,
+                            protocol=protocol, **sharp_serial_options(a))
+    client.quiet = not getattr(a, 'verbose', False)
+    rows = []
+    try:
+        if not sh.prepare_session(client):
+            raise RuntimeError("F194 did not confirm the special Sharp handshake")
+        commands = ('F001', 'F003', 'F017') if protocol == 'G4' else ('F001', 'F017', 'F101')
+        for command in commands:
+            row = client.request(command, local_frame((command + "\r").encode("ascii")))
+            frames = row["frames"]
+            if (not frames or row.get("remaining_hex") or
+                    any(f.get("kind") != "local" or f.get("status") != 0
+                        or f.get('text', '').strip() in ('ERR', 'NON', 'NG') for f in frames)):
+                raise RuntimeError("Rejected/incomplete Sharp query: " + command)
+            query = {"command": command, "frames": frames}
+            if command == 'F101':
+                text = ''.join(f.get('text', '') for f in frames).strip()
+                if not text or text in ('OK', 'ERROR'):
+                    raise RuntimeError('Sharp SUS Version query returned no version: F101')
+                query.update(name='SUS Version (F101)', version=text)
+            rows.append(query)
+            time.sleep(a.interval)
+        return rows
+    finally:
+        client.close()
+
+
+def fujitsu_versions(a):
+    from protocol.makercmd.client import MakerCmdClient
+    require_usb_ids(a)
+    if getattr(a, 'protocol', None) is None:
+        raise ValueError("Fujitsu version query requires --vid --pid --protocol G1|G2|G3|G4|G5")
+    rows = []
+    client = MakerCmdClient(vid=a.vid, pid=a.pid, protocol=a.protocol,
+                            port=a.port, timeout=a.timeout, maker_wait=120, verbose=a.verbose)
+    try:
+        client.connect(negotiate=False)
+        for selector in VERSION_SELECTORS:
+            request = version_request(selector)
+            name = f"version-{selector:02x}"
+            (a.output / (name + "-request.bin")).write_bytes(request)
+            response = client.request(request)
+            (a.output / (name + "-response.bin")).write_bytes(response)
+            rows.append(parse_version(response, selector))
+            save_log(a.output / "queries.log",rows)
+            time.sleep(a.interval)
+        return rows
+    finally:
+        client.close()
+
+
+def main(argv=None, *, vendor=None):
+    if vendor == 'sharp':
+        p = ArgumentParser(prog='MoapSTool sharp version',
+                           description='Read Sharp device/software versions (G5 includes SUS Version via F101).')
+        p.add_argument("--output", type=Path, help="save query results to a new directory")
+        add_usb_arguments(p)
+        add_protocol_argument(p, 'sharp', default='G5')
+        p.add_argument("--timeout", type=float, default=5)
+        p.add_argument("--interval", type=float, default=1)
+        p.add_argument("-v", "--verbose", action="store_true")
+        add_sharp_serial_arguments(p)
+        p.set_defaults(vendor='sharp', port=0)
+    elif vendor == 'fujitsu':
+        p = ArgumentParser(prog='MoapSTool fujitsu version',
+                           description='Read Fujitsu MakerCmd CGetVersion blocks.')
+        p.add_argument("--output", type=Path, help="save query results to a new directory")
+        add_usb_arguments(p)
+        add_protocol_argument(p, 'fujitsu', required=True)
+        p.add_argument("--port", type=int, choices=(0, 1, 2), default=0)
+        p.add_argument("--timeout", type=float, default=5)
+        p.add_argument("--interval", type=float, default=1)
+        p.add_argument("-v", "--verbose", action="store_true")
+        p.set_defaults(vendor='fujitsu')
+    else:
+        p = ArgumentParser(description='Read Sharp device/software versions (including G5 SUS Version via F101) and Fujitsu MakerCmd CGetVersion blocks.')
+        p.add_argument("vendor", choices=("sharp", "fujitsu"))
+        p.add_argument("--output", type=Path, help="save query results to a new directory")
+        add_usb_arguments(p)
+        add_protocol_argument(p)
+        p.add_argument("--port", type=int, choices=(0, 1, 2), default=0)
+        p.add_argument("--timeout", type=float, default=5)
+        p.add_argument("--interval", type=float, default=1)
+        p.add_argument("-v", "--verbose", action="store_true")
+        add_sharp_serial_arguments(p)
+    a = p.parse_args(argv)
+    try:
+        serial_options = sharp_serial_options(a)
+    except ValueError as error:
+        p.error(str(error))
+    if a.vendor != 'sharp' and serial_options:
+        p.error('--serial-port/--baud are for Sharp Maker operations only')
+    import math
+    if not all(math.isfinite(v) for v in (a.timeout, a.interval)) or not (
+            0 < a.timeout <= 120 and 0 <= a.interval <= 30):
+        p.error("timeout/interval outside bounds")
+    if a.vendor == "fujitsu" and (a.vid is None or a.pid is None or a.protocol is None):
+        p.error("Fujitsu version query requires --vid --pid --protocol")
+    if a.vendor == "sharp" and a.protocol not in (None, 'G4', 'G5'):
+        p.error('Sharp protocol must be G4 or G5')
+    explicit_output = a.output is not None
+    with contextlib.ExitStack() as stack:
+        if not explicit_output:
+            a.output = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='moap-version-')))
+        else:
+            a.output.mkdir(parents=True, exist_ok=False)
+        result = {"vendor": a.vendor, "complete": False,
+                  "validation": "response-format-checked"}
+        if a.vendor == 'sharp':
+            result['protocol'] = a.protocol or 'G5'
+        code = 1
+        error_message = None
+        try:
+            result["queries"] = sharp_versions(a) if a.vendor == "sharp" else fujitsu_versions(a)
+            result["complete"] = True
+            code = 0
+        except KeyboardInterrupt:
+            result["interrupted"] = True
+            error_message = "Interrupted."
+            code = 130
+        except Exception as exc:
+            result["error"] = f"{type(exc).__name__}: {exc}"
+            error_message = str(exc)
+        finally:
+            save_log(a.output / "result.log",result)
+            for query in result.get("queries", []):
+                if "blocks" in query:
+                    texts = [format_version_block(item) for item in query["blocks"]]
+                    console(f"Version {query['selector']:02X}: " + (" | ".join(filter(None, texts)) or "No version data"))
+                elif 'version' in query:
+                    console(f"{query['name']}: {query['version']}")
+                else:
+                    texts = [frame['text'].strip() for frame in query['frames'] if frame.get('text')]
+                    console(f"{query['command']}: " + (" | ".join(filter(None, texts)) or "No version data"))
+            if error_message:
+                console(error_message, failed=True, file=sys.stderr)
+            if explicit_output:
+                console(f"Capture: {a.output.resolve()}", failed=code != 0,
+                        file=sys.stderr if code != 0 else None)
+        return code
+
+
+if __name__ == "__main__":
+    run_cli(main)

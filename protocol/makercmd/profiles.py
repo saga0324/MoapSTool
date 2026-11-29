@@ -1,0 +1,3 @@
+PROTOCOLS = ('G1', 'G2', 'G3', 'G4', 'G5')
+G2_USB_PROTOCOLS = ('G1', 'G2')
+G3_USB_PROTOCOLS = ('G3', 'G4')

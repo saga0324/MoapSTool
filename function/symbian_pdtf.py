@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+from common.cli import run_cli, ArgumentParser, add_protocol_argument, add_usb_arguments
+from common.io import console, logging_enabled, configure_logging
+
+from common.io import metadata_exists
+from common.cli import OFFLINE_PDTF, MODEL_PDTF, require_usb_ids
+import argparse
+import math
+from pathlib import Path
+import sys
+import time
+from crypto.misty1 import FormatError
+from crypto.models import DEFAULT_ID, device_name
+import function.symbian_archive as archive
+import crypto.symbian_cp as crypto
+
+
+def parser_for_tool(vendor=None):
+    flags = ArgumentParser(add_help=False)
+    suppress = argparse.SUPPRESS
+    flags.add_argument('--device', '--model', dest='device', default=suppress,
+                       help='CP model; required for backup/archive/CP operations')
+    add_usb_arguments(flags, required=False, default=suppress)
+    if vendor == 'fujitsu':
+        add_protocol_argument(flags, 'fujitsu', default=suppress,
+                              help='Fujitsu protocol (G1/G2/G3/G4/G5)')
+    elif vendor == 'sharp':
+        add_protocol_argument(flags, 'sharp', default=suppress,
+                              help='Sharp platform (G4/G5)')
+    else:
+        add_protocol_argument(flags, None, default=suppress,
+                              help='Platform protocol (G1/G2/G3/G4/G5)')
+    flags.add_argument('--interface',type=int,default=suppress)
+    flags.add_argument('--timeout',type=int,default=suppress)
+    flags.add_argument('--response-timeout',type=float,default=suppress)
+    flags.add_argument('--transfer-timeout',type=float,default=suppress)
+    flags.add_argument('--entry-wait',type=float,default=suppress)
+    flags.add_argument('--in-pdtf',action='store_true',default=suppress,help='Handset is already in PDTF; skip entry from normal mode')
+    flags.add_argument('-v','--verbose',action='store_true',default=suppress)
+    flags.add_argument('-savelog','--savelog',action='store_true',default=suppress)
+    parser = ArgumentParser(description='Sharp / Fujitsu Symbian PDTF: plaintext backup, CP encoding/decoding and restore.',parents=[flags])
+    parser._defaults.update(device=None,vid=None,pid=None,interface=0,
+                            timeout=3000,response_timeout=60,transfer_timeout=7200,entry_wait=90,
+                            in_pdtf=False,verbose=False,savelog=False,
+                            protocol=None if vendor == 'fujitsu' else 'G5',vendor=vendor)
+    sub = parser.add_subparsers(dest='command',required=True)
+    def command(name):
+        return sub.add_parser(name,help='',parents=[flags])
+    def output(p,required=True):
+        p.add_argument('--output',required=required)
+    command('devices')
+    p = command('finish');output(p,False)
+    p = command('backup');p.add_argument('--id',default=None)
+    p.add_argument('--select',action='append',default=[],help='Inline backup path or folder (trailing backslash recurses, repeatable)')
+    p.add_argument('--select-list',type=Path,default=None,help='UTF-8 file with one backup selector path per line')
+    p.add_argument('--selector-file',default=None,help='Handset-side Shift-JIS selector list path for C6 86 01')
+    output(p)
+    p = command('unpack');p.add_argument('capture');p.add_argument('--id');output(p)
+    p = command('inspect');p.add_argument('backup')
+    p = command('build');p.add_argument('backup');output(p)
+    p = command('prepare-restore');p.add_argument('backup');output(p)
+    p = command('restore')
+    p.add_argument('source');p.add_argument('--yes',dest='apply',action='store_true',required=True,help='Confirm writing to the device');output(p,False)
+    p = command('reset')
+    p.add_argument('--yes',dest='apply',action='store_true',required=True,
+                   help='Confirm deleting user data')
+    p.add_argument('--id',default=DEFAULT_ID,help='PDTF transfer ID')
+    if vendor != 'fujitsu':
+        from common.cli import usb_id
+        p.add_argument('--normal-pid',type=usb_id,help='Sharp PID after reboot (defaults to --pid)')
+    else:
+        p.set_defaults(normal_pid=None)
+    p.add_argument('--reboot-timeout',type=float,default=120,help='seconds to wait for reboot (1..600)')
+    output(p,False)
+    for name in ('cpsdecode','cpsencode'):
+        p = command(name)
+        p.add_argument('input');p.add_argument('--id',default=DEFAULT_ID);output(p)
+    return parser
+
+
+def summary(m):
+    console(f"Model: {m['device']}; plaintext native records: {len(m['records']):,}")
+    if m.get('summary'):
+        console(f"Files and directories: {m['summary']['files_and_directories']:,}; file content: {m['summary']['content_bytes']:,} bytes")
+
+
+def main(argv=None, *, vendor=None):
+    parser = parser_for_tool(vendor)
+    args = parser.parse_args(argv);args.savelog = getattr(args,'savelog',False) or logging_enabled();configure_logging(args.savelog)
+    if args.command in MODEL_PDTF and args.device is None:
+        parser.error('--device/--model is required')
+    if args.command not in OFFLINE_PDTF and args.command != 'devices':
+        if args.vendor == 'fujitsu' and args.protocol is None:
+            parser.error('Fujitsu PDTF requires --protocol G1|G2|G3|G4|G5')
+    if not 1 <= args.timeout <= 60000 or args.response_timeout <= 0 or args.transfer_timeout <= 0 or not 10 <= args.entry_wait <= 300:
+        parser.error('Timeout parameters are out of range')
+    if args.command == 'reset' and (not math.isfinite(args.reboot_timeout) or not 1 <= args.reboot_timeout <= 600
+            or not math.isfinite(args.response_timeout) or not math.isfinite(args.transfer_timeout)):
+        parser.error('reset timeouts must be finite; --reboot-timeout must be in 1..600 seconds')
+    if args.command == 'backup' and getattr(args, 'selector_file', None) and (getattr(args, 'select', None) or getattr(args, 'select_list', None)):
+        parser.error('--selector-file cannot be combined with --select or --select-list')
+    if args.command not in OFFLINE_PDTF:
+        require_usb_ids(args, parser)
+    try:
+        if args.device is not None:
+            device_name(args.device)
+        if args.command == 'devices':
+            from protocol.mcpc.usb import backend
+            core, util, library = backend()
+            devices = list(core.find(find_all=True, backend=library,
+                                     idVendor=args.vid, idProduct=args.pid) or [])
+            console(f"{len(devices)} matching device(s)")
+            for index, device in enumerate(devices):
+                console(f"  {index}: {device.idVendor:04X}:{device.idProduct:04X}")
+                util.dispose_resources(device)
+            return 0
+        if args.command == 'finish':
+            from protocol.pdtf.symbian import finish_existing
+            result = finish_existing(args,args.output or ('logs/symbian-finish-'+str(time.time_ns())))
+            if not result['finalize_reply_seen']:
+                raise FormatError('PDTF exit reply was not confirmed')
+            console('PDTF exit acknowledged. Wait for reboot.')
+        elif args.command == 'reset':
+            from protocol.pdtf.symbian import reset_device
+            result = reset_device(args,args.output,apply=args.apply)
+            console('Reset acknowledged. Reboot and normal USB verified.')
+            console('Session: '+result['output'])
+        elif args.command == 'unpack':
+            m = archive.unpack_capture(args.capture,args.output,args.id,args.device)
+            summary(m)
+            console('Plaintext backup saved: '+args.output)
+        elif args.command == 'backup':
+            from protocol.pdtf.symbian import backup_capture
+            capture = Path(str(args.output)+'.capture')
+            backup_capture(args,capture)
+            manifest = archive.unpack_capture(capture,args.output,args.id,args.device)
+            summary(manifest)
+            if manifest.get('summary',{}).get('files_and_directories') == 0:
+                console('PDTF returned no files. File backup incomplete.', failed=True, file=sys.stderr)
+            console('Plaintext backup saved: '+args.output)
+        elif args.command == 'inspect':
+            summary(archive.load_backup(args.backup,args.device))
+            console('Backup validation passed')
+        elif args.command == 'build':
+            from function.symbian_rebuild import build_backup
+            m = build_backup(args.backup,args.output,args.device)
+            summary(m)
+            console(f"Rebuilt backup saved: {args.output}; {len(m['changes']):,} files changed")
+        elif args.command == 'prepare-restore':
+            plan = archive.prepare_restore(args.backup,args.output,device=args.device)
+            console(f"Restore plan saved: {args.output}; {len(plan['records']):,} CPs, {plan['bytes']:,} bytes; ID: {plan['pdtf_id']}")
+        elif args.command == 'restore':
+            root = Path(args.source)
+            if metadata_exists(root/'backup.json'):
+                m = archive.load_backup(root,args.device)
+                if not args.apply:
+                    raise FormatError('restore requires --yes')
+                destination = Path(args.output or 'logs/sharp-symbian-restore')
+                plan_root = destination/'plan'
+                archive.prepare_restore(root,plan_root,device=args.device)
+                from protocol.pdtf.symbian import upload
+                result = upload(args,plan_root,destination,True,prepared_here=True)
+            else:
+                from protocol.pdtf.symbian import upload
+                result = upload(args,root,args.output,args.apply)
+            if result.get('put_complete'):
+                console('Restore transfer acknowledged')
+            else:
+                console('Restore incomplete', failed=True, file=sys.stderr)
+        else:
+            model = args.device
+            data = Path(args.input).read_bytes()
+            out = crypto.cps_decode(data,args.id,model) if args.command == 'cpsdecode' else crypto.cps_encode(data,args.id,model)
+            path = Path(args.output);path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(out)
+            console(f'Saved {len(out):,} bytes: {path}')
+        return 0
+    except KeyboardInterrupt:
+        console('Interrupted.', failed=True, file=sys.stderr)
+        return 130
+    except (ValueError,OSError,TimeoutError,KeyError) as exc:
+        if args.verbose:
+            raise
+        console(str(exc), failed=True, file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    run_cli(main)
