@@ -74,7 +74,7 @@ def main(argv=None, *, vendor=None):
                            description='Read Sharp device/software versions (G5 includes SUS Version via F101).')
         p.add_argument("--output", type=Path, help="save query results to a new directory")
         add_usb_arguments(p)
-        add_protocol_argument(p, 'sharp', default='G5')
+        add_protocol_argument(p, 'sharp', required=True)
         p.add_argument("--timeout", type=float, default=5)
         p.add_argument("--interval", type=float, default=1)
         p.add_argument("-v", "--verbose", action="store_true")
@@ -96,7 +96,8 @@ def main(argv=None, *, vendor=None):
         p.add_argument("vendor", choices=("sharp", "fujitsu"))
         p.add_argument("--output", type=Path, help="save query results to a new directory")
         add_usb_arguments(p)
-        add_protocol_argument(p)
+        p.add_argument('--protocol', choices=('G1', 'G2', 'G3', 'G4', 'G5'),
+                       type=str.upper, required=True)
         p.add_argument("--port", type=int, choices=(0, 1, 2), default=0)
         p.add_argument("--timeout", type=float, default=5)
         p.add_argument("--interval", type=float, default=1)
@@ -115,7 +116,7 @@ def main(argv=None, *, vendor=None):
         p.error("timeout/interval outside bounds")
     if a.vendor == "fujitsu" and (a.vid is None or a.pid is None or a.protocol is None):
         p.error("Fujitsu version query requires --vid --pid --protocol")
-    if a.vendor == "sharp" and a.protocol not in (None, 'G4', 'G5'):
+    if a.vendor == "sharp" and a.protocol not in ('G4', 'G5'):
         p.error('Sharp protocol must be G4 or G5')
     explicit_output = a.output is not None
     with contextlib.ExitStack() as stack:
@@ -126,7 +127,7 @@ def main(argv=None, *, vendor=None):
         result = {"vendor": a.vendor, "complete": False,
                   "validation": "response-format-checked"}
         if a.vendor == 'sharp':
-            result['protocol'] = a.protocol or 'G5'
+            result['protocol'] = a.protocol
         code = 1
         error_message = None
         try:

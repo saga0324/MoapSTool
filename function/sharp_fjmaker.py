@@ -46,6 +46,8 @@ def find_entry_device(vid, pid):
 def main(argv=None):
     parser = ArgumentParser(description='Request Sharp Maker Command over normal USB C0.')
     add_usb_arguments(parser)
+    parser.add_argument('--protocol', choices=('G5',), type=str.upper, required=True,
+                        help='FJMaker uses the Sharp G5 MakerCmd path')
     parser.add_argument('--timeout', type=float, default=4, help='USB I/O timeout in seconds')
     parser.add_argument('--entry-timeout', type=float, default=90, help='USB re-enumeration timeout in seconds')
     parser.add_argument('--output', type=Path, help='new directory for the entry capture')

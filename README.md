@@ -33,7 +33,7 @@ python3 MoapSTool.py <vendor> <tool> <action> --help
 
 ### 2. Vendor, Protocol & Device Selection
 * **`VENDOR`**: Specify `sharp` or `fujitsu`.
-* **Protocol & Logical Port**: Fujitsu commands require an explicit `--protocol` (`G1`, `G2`, `G3`, `G4`, or `G5`); commands that accept `--port` default to logical port `0`.
+* **Protocol & Logical Port**: Sharp device commands require an explicit `--protocol` (`G4` or `G5`); Fujitsu device commands require `--protocol` (`G1`, `G2`, `G3`, `G4`, or `G5`). Commands that accept `--port` default to logical port `0`.
 * **Device/Model Selection (Case-Sensitive)**: CP and `pdtf` backup, archive, restore, and reset operations require an explicit, case-sensitive `--device` or `--model` (for example, `SH07F` or `F01E`). Fujitsu `dbgflg` and `systemdump` do not require a model.
 * **Explicit Mode Entry**: Maker mode must be entered explicitly via `sharp maker` or `fujitsu maker`; NV, version, file, and flag commands reuse an existing Maker session. `pdtf` uses its own independent application entry and exit flow.
 
@@ -52,18 +52,16 @@ Maker mode must be entered explicitly and exited via `<vendor> finish` (pass `--
 
 ```bash
 # Sharp
-python3 MoapSTool.py sharp maker --vid VID --pid PID --test-pid TEST_PID
+python3 MoapSTool.py sharp maker --protocol G5 --vid VID --pid PID --test-pid TEST_PID
 python3 MoapSTool.py sharp maker --protocol G4 --vid VID --pid PID
-python3 MoapSTool.py sharp fjmaker --vid VID --pid PID
+python3 MoapSTool.py sharp fjmaker --protocol G5 --vid VID --pid PID
 python3 MoapSTool.py sharp shedl --vid VID --pid PID
-python3 MoapSTool.py sharp finish --vid VID --pid PID --normal-pid NORMAL_PID
+python3 MoapSTool.py sharp finish --protocol G5 --vid VID --pid PID --normal-pid NORMAL_PID
 
 # Fujitsu
-python3 MoapSTool.py fujitsu maker --protocol G5 --vid VID --pid PID --port 0
-python3 MoapSTool.py fujitsu finish --protocol G5 --vid VID --pid PID --port 0
+python3 MoapSTool.py fujitsu maker --protocol G5 --vid VID --pid PID
+python3 MoapSTool.py fujitsu finish --protocol G5 --vid VID --pid PID
 ```
-
-> **Note**: `finish` sends `END` once and reports success only after USB re-enumeration and normal-mode communication are confirmed.
 
 ---
 
@@ -73,14 +71,14 @@ The full workflow covers listing models, backing up, inspecting, unpacking, rebu
 
 ```bash
 python3 MoapSTool.py sharp pdtf devices --vid VID --pid PID
-python3 MoapSTool.py sharp pdtf backup --device MODEL --vid VID --pid PID --output backups/phone
+python3 MoapSTool.py sharp pdtf backup --protocol G5 --device MODEL --vid VID --pid PID --output backups/phone
 python3 MoapSTool.py sharp pdtf inspect backups/phone --device MODEL
 python3 MoapSTool.py sharp pdtf unpack backups/phone.capture --device MODEL --output backups/unpacked
 python3 MoapSTool.py sharp pdtf build backups/phone --device MODEL --output backups/phone-edited
 python3 MoapSTool.py sharp pdtf prepare-restore backups/phone-edited --device MODEL --output plans/phone
-python3 MoapSTool.py sharp pdtf restore plans/phone --device MODEL --vid VID --pid PID --yes --output sessions/restore
-python3 MoapSTool.py sharp pdtf reset --device MODEL --vid VID --pid PID --yes
-python3 MoapSTool.py sharp pdtf finish --vid VID --pid PID --output sessions/pdtf-finish
+python3 MoapSTool.py sharp pdtf restore plans/phone --protocol G5 --device MODEL --vid VID --pid PID --yes --output sessions/restore
+python3 MoapSTool.py sharp pdtf reset --protocol G5 --device MODEL --vid VID --pid PID --yes
+python3 MoapSTool.py sharp pdtf finish --protocol G5 --vid VID --pid PID --output sessions/pdtf-finish
 python3 MoapSTool.py fujitsu pdtf backup --device MODEL --vid VID --pid PID --protocol G5 --output backups/MODEL
 ```
 
@@ -104,7 +102,7 @@ python3 MoapSTool.py VENDOR pdtf cpsdecode data.cp --model MODEL --id KEITAIWORL
 #### Get Software & Hardware Versions
 
 ```bash
-python3 MoapSTool.py sharp version --vid VID --pid PID
+python3 MoapSTool.py sharp version --protocol G5 --vid VID --pid PID
 python3 MoapSTool.py sharp version --protocol G4 --vid VID --pid PID
 python3 MoapSTool.py fujitsu version --protocol G5 --vid VID --pid PID
 ```
@@ -124,9 +122,11 @@ python3 MoapSTool.py fujitsu raw --vid VID --pid PID --protocol G4 FF5556420003C
 #### Sharp Production Flag (`prdflag`)
 
 ```bash
-python3 MoapSTool.py sharp prdflag --vid VID --pid PID read
-python3 MoapSTool.py sharp prdflag --vid VID --pid PID on --yes
-python3 MoapSTool.py sharp prdflag --vid VID --pid PID off --yes
+python3 MoapSTool.py sharp prdflag --protocol G5 --vid VID --pid PID read
+python3 MoapSTool.py sharp prdflag --protocol G5 --vid VID --pid PID on --yes
+python3 MoapSTool.py sharp prdflag --protocol G5 --vid VID --pid PID off --yes
+python3 MoapSTool.py sharp prdflag --protocol G4 --vid VID --pid PID on --yes
+python3 MoapSTool.py sharp prdflag --protocol G4 --vid VID --pid PID off --yes
 ```
 
 #### Sharp Debug Flag (`dbgflg`)
@@ -154,10 +154,10 @@ python3 MoapSTool.py fujitsu dbgflg --vid VID --pid PID --protocol G5 restore --
 #### Sharp Handset Files
 
 ```bash
-python3 MoapSTool.py sharp fs --vid VID --pid PID ls Z:/resource/versions
-python3 MoapSTool.py sharp fs --vid VID --pid PID copy Z:/resource/one.txt E:/backup --yes
-python3 MoapSTool.py sharp fs --vid VID --pid PID delete D:/temp/one.txt --yes
-python3 MoapSTool.py sharp fs --vid VID --pid PID tree Z:/resource E:/tree.txt --yes
+python3 MoapSTool.py sharp fs --protocol G5 --vid VID --pid PID ls Z:/resource/versions
+python3 MoapSTool.py sharp fs --protocol G5 --vid VID --pid PID copy Z:/resource/one.txt E:/backup --yes
+python3 MoapSTool.py sharp fs --protocol G5 --vid VID --pid PID delete D:/temp/one.txt --yes
+python3 MoapSTool.py sharp fs --protocol G5 --vid VID --pid PID tree Z:/resource E:/tree.txt --yes
 ```
 
 #### Fujitsu Handset Files & Resumable `Z:` System Dump
@@ -181,15 +181,16 @@ python3 MoapSTool.py fujitsu fs --vid VID --pid PID --protocol G4 systemdump --o
 ### 7. Raw NV & Memory Read, Dump & Write
 
 ```bash
-# Sharp NV
-python3 MoapSTool.py sharp nv --vid VID --pid PID read AREA GROUP ITEM OFFSET LENGTH
-python3 MoapSTool.py sharp nv --vid VID --pid PID write AREA GROUP ITEM OFFSET HEX_BYTES --yes
-python3 MoapSTool.py sharp nv --vid VID --pid PID dump --schema SCHEMA.json --output dumps/nv
-python3 MoapSTool.py sharp nv --vid VID --pid PID dump --schema SCHEMA.json --output dumps/nv --resume
-python3 MoapSTool.py sharp nv --vid VID --pid PID memread 2 ADDRESS COUNT
-python3 MoapSTool.py sharp nv --vid VID --pid PID memdump ADDRESS LENGTH --output memory.bin
+# Sharp
+python3 MoapSTool.py sharp nv --protocol G5 --vid VID --pid PID read AREA GROUP ITEM OFFSET LENGTH
+python3 MoapSTool.py sharp nv --protocol G4 --vid VID --pid PID read AREA GROUP ITEM OFFSET LENGTH
+python3 MoapSTool.py sharp nv --protocol G5 --vid VID --pid PID write AREA GROUP ITEM OFFSET HEX_BYTES --yes
+python3 MoapSTool.py sharp nv --protocol G5 --vid VID --pid PID dump --schema SCHEMA.json --output dumps/nv
+python3 MoapSTool.py sharp nv --protocol G5 --vid VID --pid PID dump --schema SCHEMA.json --output dumps/nv --resume
+python3 MoapSTool.py sharp nv --protocol G5 --vid VID --pid PID memread 2 ADDRESS COUNT
+python3 MoapSTool.py sharp nv --protocol G5 --vid VID --pid PID memdump ADDRESS LENGTH --output memory.bin
 
-# Fujitsu NV
+# Fujitsu
 python3 MoapSTool.py fujitsu nv --vid VID --pid PID --protocol G5 read AREA GROUP ITEM OFFSET LENGTH
 python3 MoapSTool.py fujitsu nv --vid VID --pid PID --protocol G5 write AREA GROUP ITEM OFFSET HEX_BYTES --yes
 python3 MoapSTool.py fujitsu nv --vid VID --pid PID --protocol G5 dump --table-address 0x100000 --table-count 100 --output dumps/nv

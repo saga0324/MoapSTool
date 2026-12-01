@@ -22,6 +22,11 @@ DBGFLG_KEYS = {'digit0': 0x30, 'digit9': 0x39, 'offhook': 0x62,
                  'power': 0x63, 'shutter': 0x81}
 
 
+def dbgflg_key_label(value):
+    name = next((name for name, raw in DBGFLG_KEYS.items() if raw == value), None)
+    return f'{name} (0x{value:02X})' if name is not None else f'unknown (0x{value:02X})'
+
+
 def dbgflg_read(client, field):
     offset = DBGFLG_OFFSETS[field]
     text = f'F952 3 {DBGFLG_RECORD} {offset:03d} 1\r'
@@ -99,13 +104,15 @@ def dbgflg_operation(client, action, key_name=None):
             progress.update(1)
             final = {'enabled': final_enabled, 'key': final_key}
     if action == 'read':
-        console('Enabled DBGFLG' if final_enabled == 1 else 'Disabled DBGFLG')
+        state_text = 'Enabled DBGFLG' if final_enabled == 1 else 'Disabled DBGFLG'
+        console(f'{state_text}; key: {dbgflg_key_label(state["key"])}')
         return True
     if final['enabled'] != (0 if action == 'off' else 1):
         raise RuntimeError('File Manager enable flag readback does not match')
     if final['key'] != (DBGFLG_KEYS[key_name] if key_name is not None else state['key']):
         raise RuntimeError('File Manager key readback does not match')
-    console('Enabled DBGFLG' if final['enabled'] == 1 else 'Disabled DBGFLG')
+    state_text = 'Enabled DBGFLG' if final['enabled'] == 1 else 'Disabled DBGFLG'
+    console(f'{state_text}; key: {dbgflg_key_label(final["key"])}')
     return True
 
 def main(argv=None, *, fs_only=False):
@@ -121,7 +128,7 @@ def main(argv=None, *, fs_only=False):
                            description='Sharp F950 file operations in existing Maker mode.', parents=[common])
     else:
         p = ArgumentParser(description='Sharp Maker mode operations.', parents=[common])
-    p._defaults.update(vid=None, pid=None, protocol='G5', output=None, timeout=4)
+    p._defaults.update(vid=None, pid=None, protocol=None, output=None, timeout=4)
     actions = p.add_subparsers(dest='action', required=True)
     def command(*args, **kwargs):
         return actions.add_parser(*args, parents=[common], **kwargs)
@@ -153,6 +160,8 @@ def main(argv=None, *, fs_only=False):
         command_parser.add_argument('--yes', required=True, action='store_true', help='confirm handset file changes')
     a = p.parse_args(argv)
     require_usb_ids(a, p)
+    if a.protocol is None:
+        p.error('Sharp commands require --protocol G4|G5')
     explicit_output = a.output is not None
     if not explicit_output:
         a.output = Path('captures') / ('shtest-' + str(time.time_ns()))
@@ -160,8 +169,7 @@ def main(argv=None, *, fs_only=False):
         p.error('timeout must be positive')
     if a.action == 'prdflag' and a.state != 'read' and not a.yes:
         p.error('F000 on/off writes the production flag and requires --yes')
-    if a.protocol == 'G4' and (a.action not in ('ls', 'prdflag', 'dbgflg')
-                               or a.action == 'prdflag' and a.state != 'read'):
+    if a.protocol == 'G4' and a.action not in ('ls', 'prdflag', 'dbgflg'):
         p.error('This operation is not supported on G4')
     file_actions = ('ls', 'copy', 'delete', 'tree')
     if a.action in file_actions:

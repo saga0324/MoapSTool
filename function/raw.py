@@ -125,7 +125,7 @@ def main(argv=None, *, vendor):
                             description='Send raw hex and capture the response on the current link.')
     add_usb_arguments(parser)
     if vendor == 'sharp':
-        add_protocol_argument(parser, vendor, default='G5')
+        add_protocol_argument(parser, vendor, required=True)
         add_sharp_serial_arguments(parser)
     else:
         add_protocol_argument(parser, vendor, required=True)

@@ -245,7 +245,7 @@ def main(argv=None):
     for vendor in ('sharp', 'fujitsu'):
         command = vendors.add_parser(vendor, help='')
         add_usb_arguments(command)
-        add_protocol_argument(command, vendor)
+        add_protocol_argument(command, vendor, required=True)
         if vendor == 'sharp':
             command.add_argument('--normal-pid', type=usb_id,
                                  help='Sharp PID after reboot (defaults to --pid)')
@@ -262,7 +262,6 @@ def main(argv=None):
     if args.vendor == 'fujitsu' and args.protocol not in FUJITSU_PROTOCOLS:
         parser.error('Fujitsu finish requires --protocol G1|G2|G3|G4|G5')
     if args.vendor == 'sharp':
-        args.protocol = args.protocol or 'G5'
         if args.protocol not in ('G4', 'G5'):
             parser.error('Sharp finish supports --protocol G4|G5')
     try:

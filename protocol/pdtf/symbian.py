@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 import hashlib
 import math
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import time
 import protocol.shtestmode.entry as probe
@@ -48,6 +49,10 @@ def uses_g3_protocol(args):
     if vendor is None:
         return protocol == 'G3'
     return False
+
+
+def uses_sharp_g4(args):
+    return getattr(args, 'vendor', None) == 'sharp' and validate_protocol(args) == 'G4'
 
 
 def max_id_length(args):
@@ -109,6 +114,18 @@ class Session:
         self.usb = probe.USB(devices[0],util,args,self.log)
         try:
             config = self.usb.configure()
+            if uses_sharp_g4(self.args):
+                selected = probe.select_transport(config, self.args.interface, normal=True, model=0)
+                self.usb.claim(selected)
+                self.usb.negotiate(selected, cleanup=True, allow_closed=True)
+                self.usb.negotiate(selected, mode=1)
+                options = SimpleNamespace(cdc_lines=True, at_command=['AT'],
+                                          at_link_mode=1, at_response_seconds=3)
+                probe.at_session(self.usb, selected, options, self.log, {})
+                self.usb.negotiate(selected, cleanup=True, allow_closed=True)
+                self.usb.negotiate(selected, mode=0xc0)
+                self.selected = selected
+                return self
             if uses_g3_protocol(self.args):
                 return self.open_g3(config)
             candidates = [self.args.interface]
@@ -215,7 +232,13 @@ class Session:
     def wait(self,kind,seconds=None):
         end = time.monotonic()+(seconds or self.args.response_timeout)
         while time.monotonic() < end:
-            row = codec.decode_device(self.next(max(.001,end-time.monotonic())))
+            payload = self.next(max(.001,end-time.monotonic()))
+            if (uses_sharp_g4(self.args) and payload[:2] == b'\xc6\x81'
+                    and payload[2:].strip() in (b'ERR', b'NG', b'NG >')):
+                raise FormatError('SH-08C Maker answered ModeInfo with '
+                                  + payload[2:].decode('ascii').strip()
+                                  + '; PDTF application is not ready')
+            row = codec.decode_device(payload)
             if row['kind'].endswith('error') or row['kind'] == 'put-gap':
                 raise FormatError('Symbian device rejected request: '+str(row))
             if row['kind'] == kind:
@@ -254,6 +277,7 @@ class Session:
 
 def enter(args,root,direction):
     g3 = uses_g3_protocol(args)
+    sharp_g4 = uses_sharp_g4(args)
     if args.in_pdtf:
         return
     console('Requesting PDTF mode...', file=sys.stderr, flush=True)
@@ -262,7 +286,11 @@ def enter(args,root,direction):
                '--set-configuration','1','--fresh-session','--switch-pdtf',
                '--listen-seconds',str(args.entry_wait), '--request',direction,
                '--output',str(destination)]
-    if g3:
+    if sharp_g4:
+        command.extend(['--preflight-at', '--require-preparation', '--switch-selector', '0x81'])
+        if direction == 'export':
+            command.append('--preflight-status')
+    elif g3:
         command.append('--preflight-at')
     else:
         command.extend(['--switch-after-seconds','7'])

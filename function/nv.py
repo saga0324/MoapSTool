@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 from common.cli import run_cli, ArgumentParser, add_protocol_argument, add_usb_arguments, parse_int
-from common.io import console, read_metadata, save_log, write_metadata, metadata_exists, print_hex
+from common.io import console, read_metadata, save_log, write_metadata, metadata_exists, print_hex, logging_enabled
 from common.progress import bar
 
 import argparse
@@ -12,11 +12,12 @@ import math
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import time
 from typing import Sequence
 
 import protocol.makercmd.client as fm
-from protocol.shtestmode.client import Client as SharpClient, ccpu_frame
+from protocol.shtestmode.client import ccpu_frame
 
 
 MAX_FRAGMENT = 0x7FD
@@ -31,13 +32,24 @@ class NVToolError(Exception):
 
 
 class SharpReadClient:
-    def __init__(self, output: Path, timeout: float, *, vid, pid, serial_port=None, baud=115200):
+    def __init__(self, output: Path | None, timeout: float, *, vid, pid, protocol='G5',
+                 serial_port=None, baud=115200):
+        from function.sharp_maker import make_client
         from protocol.shtestmode.serial_transport import uses_serial
-        if uses_serial(serial_port):
-            from function.sharp_maker import make_client
-            self.client = make_client(output, timeout, vid=vid, pid=pid, serial_port=serial_port, baud=baud)
-        else:
-            self.client = SharpClient(output, timeout, vid=vid, pid=pid)
+        self.temporary = None
+        if output is None:
+            self.temporary = tempfile.TemporaryDirectory(prefix='moapstool-nv-')
+            output = Path(self.temporary.name) / 'session'
+        try:
+            if uses_serial(serial_port):
+                self.client = make_client(output, timeout, vid=vid, pid=pid, protocol=protocol,
+                                          serial_port=serial_port, baud=baud)
+            else:
+                self.client = make_client(output, timeout, vid=vid, pid=pid, protocol=protocol)
+        except BaseException:
+            if self.temporary is not None:
+                self.temporary.cleanup()
+            raise
         self.quiet = False
 
     def connect(self, negotiate=False):
@@ -54,7 +66,11 @@ class SharpReadClient:
         return bytes.fromhex(row['frames'][0]['payload_hex'])
 
     def close(self):
-        self.client.close()
+        try:
+            self.client.close()
+        finally:
+            if self.temporary is not None:
+                self.temporary.cleanup()
 
 
 def validate_key(area: int, group: int, item: int, offset: int) -> None:
@@ -279,10 +295,10 @@ def build_parser(vendor=None) -> ArgumentParser:
     if vendor == 'sharp':
         parser = ArgumentParser(
             prog='MoapSTool sharp nv',
-            description='Read/write Sharp G5 CCPU NV fragments and read memory.'
+            description='Read/write Sharp G4/G5 CCPU NV fragments and read memory.'
         )
         add_usb_arguments(parser)
-        add_protocol_argument(parser, 'sharp', default='G5')
+        add_protocol_argument(parser, 'sharp', required=True)
         parser.add_argument("--timeout", type=float, default=5.0, help="per-command timeout in seconds")
         parser.add_argument('--capture', type=Path, help='new raw Sharp capture directory')
         parser.add_argument("-v", "--verbose", action="store_true", help="show Maker transport frames")
@@ -370,10 +386,8 @@ def validate_protocol(args, parser=None):
     if args.transport == 'fujitsu' and getattr(args, 'protocol', None) not in fm.PROTOCOLS:
         error = 'Fujitsu NV requires --protocol G1|G2|G3|G4|G5'
     elif args.transport == 'sharp':
-        if getattr(args, 'protocol', None) is None:
-            args.protocol = 'G5'
-        if args.protocol != 'G5':
-            error = 'NV/memory operations are not supported on ' + args.protocol
+        if args.protocol not in ('G4', 'G5'):
+            error = 'Sharp NV/memory operations require --protocol G4|G5'
     if error:
         if parser is not None:
             parser.error(error)
@@ -414,8 +428,12 @@ def run(args: argparse.Namespace) -> int:
     if args.transport == 'sharp':
         if args.action not in ('read', 'write', 'dump', 'memread', 'memdump'):
             raise NVToolError('Sharp transport requires existing SHTESTMODE and does not support this action')
-        client = SharpReadClient(args.capture or Path('captures') / ('nvtool-' + str(time.time_ns())),
-                                 args.timeout, vid=args.vid, pid=args.pid, **serial_options)
+        capture = args.capture
+        if capture is None and logging_enabled():
+            capture = Path('captures') / ('nvtool-' + str(time.time_ns()))
+        client = SharpReadClient(capture,
+                                 args.timeout, vid=args.vid, pid=args.pid,
+                                 protocol=args.protocol, **serial_options)
         client.quiet = not args.verbose
     else:
         client = fm.MakerCmdClient(

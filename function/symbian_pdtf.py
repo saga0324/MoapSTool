@@ -42,7 +42,7 @@ def parser_for_tool(vendor=None):
     parser._defaults.update(device=None,vid=None,pid=None,interface=0,
                             timeout=3000,response_timeout=60,transfer_timeout=7200,entry_wait=90,
                             in_pdtf=False,verbose=False,savelog=False,
-                            protocol=None if vendor == 'fujitsu' else 'G5',vendor=vendor)
+                            protocol=None,vendor=vendor)
     sub = parser.add_subparsers(dest='command',required=True)
     def command(name):
         return sub.add_parser(name,help='',parents=[flags])
@@ -92,6 +92,8 @@ def main(argv=None, *, vendor=None):
     if args.command not in OFFLINE_PDTF and args.command != 'devices':
         if args.vendor == 'fujitsu' and args.protocol is None:
             parser.error('Fujitsu PDTF requires --protocol G1|G2|G3|G4|G5')
+        if args.vendor == 'sharp' and args.protocol is None:
+            parser.error('Sharp PDTF requires --protocol G4|G5')
     if not 1 <= args.timeout <= 60000 or args.response_timeout <= 0 or args.transfer_timeout <= 0 or not 10 <= args.entry_wait <= 300:
         parser.error('Timeout parameters are out of range')
     if args.command == 'reset' and (not math.isfinite(args.reboot_timeout) or not 1 <= args.reboot_timeout <= 600

@@ -137,6 +137,7 @@ class SerialG4Client(G4Client):
         self.vid, self.pid, self.timeout = vid, pid, timeout
         self.rows, self.pending = [], []
         self.prepared = False
+        self.version_text = None
         self.synchronized = True
         self.next_request_at = 0
         self.decoder = Decoder()

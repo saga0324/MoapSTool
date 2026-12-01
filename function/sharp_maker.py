@@ -2,12 +2,13 @@
 from common.cli import run_cli, ArgumentParser, add_protocol_argument
 import math
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
 import usb.core
 import usb.util
-from common.io import console, save_log
+from common.io import console, logging_enabled, save_log
 from common.cli import add_usb_arguments, usb_id, require_usb_ids, add_sharp_serial_arguments, sharp_serial_options
 from protocol.shtestmode.client import Client, prepare_session, find_sharp_devices, has_shtest_layout
 
@@ -35,19 +36,27 @@ def load_entry_transport():
     return shpdtfprobe
 
 
-def activate_normal_c0(probe, transport):
+def activate_normal_c0(probe, transport, *, at_timeout=None):
     config = transport.configure()
     selected = probe.select_transport(config, 0, normal=True, model=0)
     transport.log.add('transport', **selected)
     transport.claim(selected)
     transport.negotiate(selected, cleanup=True, allow_closed=True)
+    if at_timeout is not None:
+        transport.negotiate(selected, mode=1)
+        options = SimpleNamespace(cdc_lines=True, at_command=['AT'], at_link_mode=1,
+                                  at_response_seconds=at_timeout)
+        probe.at_session(transport, selected, options, transport.log, {})
+        transport.negotiate(selected, cleanup=True, allow_closed=True)
     transport.negotiate(selected, mode=0xC0)
     return selected
 
 
 def enter_shtestmode(dev, output, timeout, entry_timeout, *, vid, pid, serial_port=None,
-                     verify_normal=False):
+                     verify_normal=False, protocol='G5'):
     require_usb_ids(SimpleNamespace(vid=vid, pid=pid))
+    if protocol not in ('G4', 'G5'):
+        raise ValueError('Sharp protocol must be G4 or G5')
     probe = load_entry_transport()
     log = probe.Log(output)
     result = {'normal_vid': hex(dev.idVendor), 'normal_pid': hex(dev.idProduct),
@@ -59,12 +68,14 @@ def enter_shtestmode(dev, output, timeout, entry_timeout, *, vid, pid, serial_po
                                           set_configuration=1, model=0), log)
     try:
         try:
-            selected = activate_normal_c0(probe, transport)
+            options = dict(at_timeout=timeout) if protocol == 'G4' else {}
+            selected = activate_normal_c0(probe, transport, **options)
             if verify_normal:
                 options = SimpleNamespace(normal_endian='big', timeout=max(1, int(timeout * 1000)))
                 probe.preflight_status(transport, selected, options, log, result)
-            wire = probe.frame(probe.HOST_ROUTE, b'\xc1\x01\x81')
-            log.artifact('c10181-request.bin', wire)
+            mode = 1 if protocol == 'G4' else 0x81
+            wire = probe.frame(probe.HOST_ROUTE, bytes((0xc1, 1, mode)))
+            log.artifact(f'c101{mode:02x}-request.bin', wire)
             result['write_attempted'] = True
             console('Requesting Sharp Maker mode...', file=sys.stderr, flush=True)
             try:
@@ -133,7 +144,11 @@ def prepare_with_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=Non
                                     test_pid=test_pid, protocol=protocol, serial_port=serial_port, baud=baud)
     if protocol == 'G4':
         from protocol.shtestmode.g4 import prepare_with_entry as prepare_g4
-        return prepare_g4(output, timeout, entry_timeout, vid=vid, pid=pid, test_pid=test_pid)
+        if output is not None:
+            return prepare_g4(output, timeout, entry_timeout, vid=vid, pid=pid, test_pid=test_pid)
+        with tempfile.TemporaryDirectory(prefix='moapstool-g4-') as temporary:
+            return prepare_g4(Path(temporary) / 'session', timeout, entry_timeout,
+                              vid=vid, pid=pid, test_pid=test_pid)
     if protocol != 'G5':
         raise ValueError('Sharp protocol must be G4 or G5')
     output = Path(output)
@@ -193,6 +208,8 @@ def prepare_serial_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=N
                 summary['serial_port'] = client.port_info.device
                 summary['prepared'] = prepare_session(client)
                 if summary['prepared']:
+                    if protocol == 'G4' and client.version_text:
+                        console('Sharp G4 Maker version: ' + client.version_text.replace('\r', ' / '), flush=True)
                     return 0
                 summary['serial_preflight_error'] = 'Maker handshake was rejected'
             except (RuntimeError, TimeoutError) as error:
@@ -211,7 +228,7 @@ def prepare_serial_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=N
             summary['entry_needed'] = True
             options = dict(verify_normal=True) if summary.get('serial_preflight_error') else {}
             enter_shtestmode(devices[0], output / 'entry', timeout, entry_timeout,
-                             vid=vid, pid=target_pid, serial_port=serial_port, **options)
+                             vid=vid, pid=target_pid, serial_port=serial_port, protocol=protocol, **options)
         client = make_client(output, timeout, vid=vid, pid=target_pid, protocol=protocol,
                              existing_output=True, serial_port=serial_port, baud=baud, quiet=True)
         try:
@@ -221,6 +238,8 @@ def prepare_serial_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=N
             client.close()
         if not summary['prepared']:
             raise RuntimeError('Sharp Maker serial session preparation was not confirmed')
+        if protocol == 'G4' and client.version_text:
+            console('Sharp G4 Maker version: ' + client.version_text.replace('\r', ' / '), flush=True)
         return 0
     except BaseException as error:
         summary['error'] = repr(error)
@@ -232,26 +251,41 @@ def prepare_serial_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=N
 def main(argv=None):
     parser = ArgumentParser(description='Enter and prepare Sharp Maker mode.')
     add_usb_arguments(parser)
-    add_protocol_argument(parser, 'sharp', default='G5')
+    add_protocol_argument(parser, 'sharp', required=True)
     parser.add_argument('--test-pid', type=usb_id, help='PID after entry (defaults to --pid)')
-    parser.add_argument('--output', type=Path, default=Path('captures') / ('sharp-maker-' + str(time.time_ns())))
+    parser.add_argument('--output', type=Path, help='optional capture directory')
     parser.add_argument('--timeout', type=float, default=4)
     parser.add_argument('--entry-timeout', type=float, default=90)
     add_sharp_serial_arguments(parser)
     args = parser.parse_args(argv)
     if not all(math.isfinite(value) and value > 0 for value in (args.timeout, args.entry_timeout)):
         parser.error('timeout and entry-timeout must be positive and finite')
+    output = args.output
+    reported_output = output
+    temporary = None
+    if output is None:
+        if logging_enabled():
+            output = Path('captures') / ('sharp-maker-' + str(time.time_ns()))
+        else:
+            temporary = tempfile.TemporaryDirectory(prefix='moapstool-maker-')
+            output = Path(temporary.name) / 'session'
     try:
         options = sharp_serial_options(args)
     except ValueError as error:
         parser.error(str(error))
     try:
-        code = prepare_with_entry(args.output, args.timeout, args.entry_timeout,
+        code = prepare_with_entry(output, args.timeout, args.entry_timeout,
                                   vid=args.vid, pid=args.pid, test_pid=args.test_pid, protocol=args.protocol, **options)
         if code == 0:
-            console(f'Sharp Maker ready ({args.protocol}). Capture: {args.output.resolve()}')
+            message = f'Sharp Maker ready ({args.protocol}).'
+            if reported_output is not None or (logging_enabled() and output is not None):
+                message += f' Capture: {output.resolve()}'
+            console(message)
         else:
-            console(f'Maker handshake failed. Capture: {args.output.resolve()}', failed=True, file=sys.stderr)
+            message = 'Maker handshake failed.'
+            if reported_output is not None or (logging_enabled() and output is not None):
+                message += f' Capture: {output.resolve()}'
+            console(message, failed=True, file=sys.stderr)
         return code
     except KeyboardInterrupt:
         console('Interrupted.', failed=True, file=sys.stderr)
@@ -259,6 +293,9 @@ def main(argv=None):
     except (RuntimeError, ValueError, OSError, usb.core.USBError) as error:
         console(str(error), failed=True, file=sys.stderr)
         return 1
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
 
 
 if __name__ == '__main__':

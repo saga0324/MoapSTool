@@ -24,6 +24,13 @@ class AckError(ProbeError):
         super().__init__(f"{label}: negative ACK or unexpected mode ({mode:02x}{result:02x})")
 
 
+def pdtf_switch_wire(args):
+    selector = args.switch_selector
+    if selector is None:
+        selector = 1 if args.request == "export" else 4
+    return frame(HOST_ROUTE, bytes((0xC1, 0x01, selector)))
+
+
 class PdtfSwitch:
     def __init__(self, usb, selected, args, log, result):
         self.usb, self.selected, self.args, self.log, self.result = usb, selected, args, log, result
@@ -37,7 +44,7 @@ class PdtfSwitch:
         expected = "28a0" if self.args.request == "export" else "38c0"
         response = (packet is not None and packet["route_hex"] == "feff6d"
                     and packet["payload_hex"] == expected)
-        delay = self.args.switch_after_seconds
+        delay = None if getattr(self.args, "require_preparation", False) else self.args.switch_after_seconds
         if not response and (delay is None or now - self.started < delay):
             return
         self.attempted = True
@@ -45,7 +52,7 @@ class PdtfSwitch:
         if response:
             self.result["switch_preparation_reply"] = expected
         trigger = "preparation-response" if response else "explicit-delay"
-        wire = frame(HOST_ROUTE, b"\xc1\x01" + bytes((1 if self.args.request == "export" else 4,)))
+        wire = pdtf_switch_wire(self.args)
         self.log.artifact("mode-switch-request.bin", wire)
         self.log.add("mode_switch_request", direction=self.args.request, wire_hex=wire.hex(),
                      trigger=trigger, elapsed_after_prepare_ms=round((now - self.started) * 1000, 3))
@@ -507,7 +514,9 @@ def parser():
     p.add_argument("--handoff-after-export-response", action="store_true", help="start the handoff delay only after receiving TLPC 28a0")
     p.add_argument("--preflight-status", action="store_true", help="enter: drain stale bulk data and require a fresh 1800 status reply before export")
     p.add_argument("--preflight-at", action="store_true", help="enter: negotiate mode 01, set CDC lines, and confirm AT OK before C0")
-    p.add_argument("--switch-pdtf", action="store_true", help="enter: send C10101 export / C10104 import once after preparation; watch USB handoff")
+    p.add_argument("--switch-pdtf", action="store_true", help="enter: send one mode switch after preparation; default C10101 export / C10104 import")
+    p.add_argument("--switch-selector", type=integer, choices=(1, 4, 0x81), help="mode-switch selector; Sharp G4 PDTF uses 0x81 for both directions")
+    p.add_argument("--require-preparation", action="store_true", help="with --switch-pdtf: require the preparation reply before switching; never switch on a delay")
     p.add_argument("--switch-after-seconds", type=float, help="with --switch-pdtf: switch after this delay if no preparation reply arrives")
     p.add_argument("--fresh-session", action="store_true", help="deactivate and close the selected MCPC link before negotiation")
     p.add_argument("--cleanup-other-links", action="store_true", help="enter/cleanup: deactivate and close other MCPC interfaces")
@@ -551,6 +560,13 @@ def main(argv=None, *, result_sink=None):
         p.error("--preflight-at requires enter without --resume-session")
     if args.switch_pdtf and (args.action != "enter" or args.request == "status"):
         p.error("--switch-pdtf requires enter export/import")
+    if args.switch_selector is not None and (args.request == "status" or
+            (args.action != "preview" and not args.switch_pdtf)):
+        p.error("--switch-selector requires preview export/import or --switch-pdtf")
+    if args.require_preparation and not args.switch_pdtf:
+        p.error("--require-preparation requires --switch-pdtf")
+    if args.require_preparation and args.switch_after_seconds is not None:
+        p.error("--require-preparation cannot be combined with --switch-after-seconds")
     if args.switch_pdtf and (args.handoff_mode_info_ms is not None or args.release_on_export_response or args.mode_control_reply):
         p.error("--switch-pdtf cannot be combined with other handoff experiments")
     if args.switch_after_seconds is not None and (not args.switch_pdtf or not 0 <= args.switch_after_seconds <= 60):
@@ -569,12 +585,14 @@ def main(argv=None, *, result_sink=None):
         if not command.upper().startswith("AT") or any(ord(c) < 32 or ord(c) >= 127 for c in command):
             p.error("AT commands must be printable ASCII starting with AT, without CR/LF")
     if args.action == "preview":
+        mode_info_wire = frame(HOST_ROUTE, bytes((0xC6, 0x81))).hex(' ').upper()
+        mode_switch_wire = pdtf_switch_wire(args).hex(' ').upper()
         lines = [
             f"Request: {args.request} (endian={args.normal_endian})",
             "TLPC: " + ", ".join(f"{k}=0x{v:02X}" for k, v in TLPC.items()),
             f"Normal wire: {frame(NORMAL_ROUTE, bytes((TLPC[args.request],)), args.normal_endian).hex(' ').upper()}",
-            f"ModeInfo wire: {frame(HOST_ROUTE, b'\xc6\x81').hex(' ').upper()}",
-            *([f"ModeSwitch wire: {frame(HOST_ROUTE, b'\xc1\x01' + bytes((1 if args.request == 'export' else 4,))).hex(' ').upper()}"]
+            f"ModeInfo wire: {mode_info_wire}",
+            *([f"ModeSwitch wire: {mode_switch_wire}"]
               if args.request in ("export", "import") else []),
         ]
         console("\n".join(lines))
