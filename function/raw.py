@@ -55,7 +55,7 @@ def usb_io(args, vendor, log, stack):
                                          protocol=args.protocol, port=args.port)
         client.connect(negotiate=False, device=transport.dev)
         ep_out, ep_in = client.ep_out, client.ep_in
-    elif args.protocol == 'G4':
+    elif args.protocol in ('G3', 'G4'):
         selected = usb.select_transport(config, 0)
         ep_out, ep_in = selected['bulk_out'], selected['bulk_in']
     else:
@@ -141,7 +141,8 @@ def main(argv=None, *, vendor):
     if not 0 < args.timeout <= 120:
         parser.error('--timeout must be in (0, 120] seconds')
 
-    use_serial = vendor == 'sharp' and serial_transport.uses_serial(args.serial_port)
+    use_serial = vendor == 'sharp' and serial_transport.uses_serial(args.serial_port,
+                                                                  protocol=args.protocol, vid=args.vid, pid=args.pid)
     if vendor == 'sharp':
         try:
             sharp_serial_options(args)

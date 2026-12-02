@@ -67,7 +67,7 @@ def add_usb_arguments(parser, *, required=True, default=None):
                             help=f"USB {label}")
 
 
-PROTOCOLS = {"sharp": ("G4", "G5"), "fujitsu": FUJITSU_PROTOCOLS}
+PROTOCOLS = {"sharp": ("G3", "G4", "G5"), "fujitsu": FUJITSU_PROTOCOLS}
 
 
 def add_protocol_argument(parser, vendor=None, **kwargs):

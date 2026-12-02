@@ -102,6 +102,8 @@ def main(argv=None, *, vendor=None):
     if args.command == 'backup' and getattr(args, 'selector_file', None) and (getattr(args, 'select', None) or getattr(args, 'select_list', None)):
         parser.error('--selector-file cannot be combined with --select or --select-list')
     if args.command not in OFFLINE_PDTF:
+        if args.vendor == 'sharp' and args.protocol == 'G3':
+            parser.error('Sharp G3 PDTF is not supported')
         require_usb_ids(args, parser)
     try:
         if args.device is not None:

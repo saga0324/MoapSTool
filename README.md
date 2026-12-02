@@ -8,7 +8,7 @@
 * **Symbian PDTF Backup, Editing & Restore**: Back up, inspect, unpack, rebuild edited `files/` trees (`build`), prepare restore plans, restore, and reset user data via Symbian `PDTF`.
 * **Offline CP Encoding & Decoding**: Encode or decode local Symbian CP payloads offline (`cpsencode`, `cpsdecode`).
 * **Version Queries & Raw Protocol Exchange**: Read Sharp and Fujitsu version blocks (`version`), and send/capture raw framed HEX bytes (`raw`).
-* **Production & Debug Flags**: Read or toggle the Sharp production flag (`prdflag`) and Sharp/Fujitsu debug flag (`dbgflg`), with automatic NOR settings backup and restore on Fujitsu.
+* **Production, Debug & File Manager Settings**: Read or toggle the Sharp production flag (`prdflag`), Sharp G4/Fujitsu NOR debug flag (`dbgflg`), and Sharp File Manager activation key (`filemgrkey`), with automatic NOR settings backup and restore on Fujitsu.
 * **Handset File Operations & System Dump**: Manage handset files on Sharp (`ls`, `copy`, `delete`, `tree`) and Fujitsu (`listpartition`, `listdir`, `pull`, `push`, `mkdir`, `delete`, `setreadonly`), including resumable Fujitsu `Z:` `systemdump`.
 * **Low-Level NV & Memory Access**: Read, dump, and write CCPU NV records and memory (`read`, `write`, `dump`, `memread`, `memdump`, and Fujitsu `memwrite`), printing offset/HEX/ASCII when `--output` is omitted.
 
@@ -33,14 +33,14 @@ python3 MoapSTool.py <vendor> <tool> <action> --help
 
 ### 2. Vendor, Protocol & Device Selection
 * **`VENDOR`**: Specify `sharp` or `fujitsu`.
-* **Protocol & Logical Port**: Sharp device commands require an explicit `--protocol` (`G4` or `G5`); Fujitsu device commands require `--protocol` (`G1`, `G2`, `G3`, `G4`, or `G5`). Commands that accept `--port` default to logical port `0`.
+* **Protocol & Logical Port**: Sharp device commands require an explicit `--protocol` (`G3`, `G4`, or `G5`); Fujitsu device commands require `--protocol` (`G1`, `G2`, `G3`, `G4`, or `G5`). Commands that accept `--port` default to logical port `0`.
 * **Device/Model Selection (Case-Sensitive)**: CP and `pdtf` backup, archive, restore, and reset operations require an explicit, case-sensitive `--device` or `--model` (for example, `SH07F` or `F01E`). Fujitsu `dbgflg` and `systemdump` do not require a model.
 * **Explicit Mode Entry**: Maker mode must be entered explicitly via `sharp maker` or `fujitsu maker`; NV, version, file, and flag commands reuse an existing Maker session. `pdtf` uses its own independent application entry and exit flow.
 
 ### 3. Common Flags & Platform Notes
 * `-savelog` / `--savelog`: Save UTF-8 `.log` diagnostic files with `TX->`/`RX->` traffic (accepted anywhere after `MoapSTool.py`).
 * `-v` / `--verbose`: Enable verbose output on commands that support it.
-* `--serial-port PATH`: On macOS, Sharp Maker commands use the OS serial driver with VID/PID matching; specify `--serial-port` (for example `/dev/cu.usbmodemXXXX`) when multiple matching ports exist.
+* `--serial-port PATH`: Select a Sharp Maker OS serial port with VID/PID matching (for example `/dev/cu.usbmodemXXXX`); specify it when multiple matching ports exist. On macOS, G3/G4 automatically use a matching serial port when present, otherwise they use libusb directly. G5 defaults to the OS serial driver on macOS.
 
 ---
 
@@ -129,13 +129,20 @@ python3 MoapSTool.py sharp prdflag --protocol G4 --vid VID --pid PID on --yes
 python3 MoapSTool.py sharp prdflag --protocol G4 --vid VID --pid PID off --yes
 ```
 
-#### Sharp Debug Flag (`dbgflg`)
-`--key` accepts `digit0`, `digit9`, `offhook`, `power`, or `shutter`:
+#### Sharp File Manager Activation Key
+`--key` accepts `digit0` or `digit9` on G3; G4/G5 also accept `offhook`, `power`, or `shutter`:
 
 ```bash
+python3 MoapSTool.py sharp filemgrkey --protocol G4 --vid VID --pid PID read
+python3 MoapSTool.py sharp filemgrkey --protocol G4 --vid VID --pid PID on --key KEY --yes
+python3 MoapSTool.py sharp filemgrkey --protocol G5 --vid VID --pid PID off --yes
+```
+
+#### Sharp Debug Flag
+```bash
 python3 MoapSTool.py sharp dbgflg --protocol G4 --vid VID --pid PID read
-python3 MoapSTool.py sharp dbgflg --protocol G4 --vid VID --pid PID on --key KEY --yes
-python3 MoapSTool.py sharp dbgflg --protocol G5 --vid VID --pid PID off --yes
+python3 MoapSTool.py sharp dbgflg --protocol G4 --vid VID --pid PID on --yes
+python3 MoapSTool.py sharp dbgflg --protocol G4 --vid VID --pid PID off --yes
 ```
 
 #### Fujitsu Debug Flag (`dbgflg`)

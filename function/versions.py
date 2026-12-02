@@ -23,7 +23,8 @@ def sharp_versions(a):
     try:
         if not sh.prepare_session(client):
             raise RuntimeError("F194 did not confirm the special Sharp handshake")
-        commands = ('F001', 'F003', 'F017') if protocol == 'G4' else ('F001', 'F017', 'F101')
+        commands = {'G3': ('F001', 'F003'), 'G4': ('F001', 'F003', 'F017'),
+                    'G5': ('F001', 'F017', 'F101')}[protocol]
         for command in commands:
             row = client.request(command, local_frame((command + "\r").encode("ascii")))
             frames = row["frames"]
@@ -116,8 +117,8 @@ def main(argv=None, *, vendor=None):
         p.error("timeout/interval outside bounds")
     if a.vendor == "fujitsu" and (a.vid is None or a.pid is None or a.protocol is None):
         p.error("Fujitsu version query requires --vid --pid --protocol")
-    if a.vendor == "sharp" and a.protocol not in ('G4', 'G5'):
-        p.error('Sharp protocol must be G4 or G5')
+    if a.vendor == "sharp" and a.protocol not in ('G3', 'G4', 'G5'):
+        p.error('Sharp protocol must be G3, G4 or G5')
     explicit_output = a.output is not None
     with contextlib.ExitStack() as stack:
         if not explicit_output:

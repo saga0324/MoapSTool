@@ -11,11 +11,18 @@ from common.cli import require_usb_ids
 from common.io import save_log
 from .client import Client
 from .g4 import CaptureLog, G4Client
+from .g3 import G3Client
 from protocol.mcpc.framing import Decoder
 
 
-def uses_serial(port=None):
-    return sys.platform == 'darwin' or port is not None
+def uses_serial(port=None, *, protocol='G5', vid=None, pid=None):
+    if port is not None:
+        return True
+    if sys.platform != 'darwin':
+        return False
+    if protocol in ('G3', 'G4'):
+        return bool(matching_ports(vid, pid))
+    return True
 
 
 def matching_ports(vid, pid, port=None, *, strict=True):
@@ -145,6 +152,10 @@ class SerialG4Client(G4Client):
         self.selected = {'bulk_in': 0, 'bulk_out': 0}
         self.log = CaptureLog(self.output)
         self.usb = SerialIO(open_stream(info, timeout, baud))
+
+
+class SerialG3Client(G3Client, SerialG4Client):
+    pass
 
 
 def wait_ready(vid, pid, seconds, port=None):

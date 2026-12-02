@@ -41,7 +41,7 @@ class SharpReadClient:
             self.temporary = tempfile.TemporaryDirectory(prefix='moapstool-nv-')
             output = Path(self.temporary.name) / 'session'
         try:
-            if uses_serial(serial_port):
+            if uses_serial(serial_port, protocol=protocol, vid=vid, pid=pid):
                 self.client = make_client(output, timeout, vid=vid, pid=pid, protocol=protocol,
                                           serial_port=serial_port, baud=baud)
             else:
@@ -295,7 +295,7 @@ def build_parser(vendor=None) -> ArgumentParser:
     if vendor == 'sharp':
         parser = ArgumentParser(
             prog='MoapSTool sharp nv',
-            description='Read/write Sharp G4/G5 CCPU NV fragments and read memory.'
+            description='Read/write Sharp G3/G4/G5 CCPU NV fragments and read memory.'
         )
         add_usb_arguments(parser)
         add_protocol_argument(parser, 'sharp', required=True)
@@ -386,8 +386,8 @@ def validate_protocol(args, parser=None):
     if args.transport == 'fujitsu' and getattr(args, 'protocol', None) not in fm.PROTOCOLS:
         error = 'Fujitsu NV requires --protocol G1|G2|G3|G4|G5'
     elif args.transport == 'sharp':
-        if args.protocol not in ('G4', 'G5'):
-            error = 'Sharp NV/memory operations require --protocol G4|G5'
+        if args.protocol not in ('G3', 'G4', 'G5'):
+            error = 'Sharp NV/memory operations require --protocol G3|G4|G5'
     if error:
         if parser is not None:
             parser.error(error)

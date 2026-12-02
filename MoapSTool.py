@@ -17,6 +17,7 @@ ROUTES = {
     ("fujitsu", "maker"): "function.fujitsu_maker",
     ("sharp", "prdflag"): "function.sharp_commands",
     ("sharp", "dbgflg"): "function.sharp_commands",
+    ("sharp", "filemgrkey"): "function.sharp_commands",
     ("fujitsu", "dbgflg"): "function.fujitsu_dbgflg",
     ("sharp", "finish"): "function.finish",
     ("fujitsu", "finish"): "function.finish",
@@ -80,7 +81,7 @@ def main(argv=None):
         return dispatch(ROUTES[key], rest, vendor=vendor)
     if tool == "finish":
         rest = [vendor, *rest]
-    elif vendor == "sharp" and tool in ("prdflag", "dbgflg"):
+    elif vendor == "sharp" and tool in ("prdflag", "dbgflg", "filemgrkey"):
         rest = [tool, *rest]
     elif tool == "fs" and vendor == "sharp":
         if not help_requested and not any(x in rest for x in ("ls", "copy", "delete", "tree")):

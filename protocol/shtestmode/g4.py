@@ -67,7 +67,7 @@ class G4Client:
         if len(devices) != 1:
             for device in devices:
                 usb.util.dispose_resources(device)
-            raise RuntimeError('G4 requires exactly one matching VID/PID device')
+            raise RuntimeError(f'{self.protocol} requires exactly one matching VID/PID device')
         self.dev = devices[0]
         self.vid, self.pid, self.timeout = vid, pid, timeout
         self.output = Path(output)
@@ -117,7 +117,7 @@ class G4Client:
             if b'ERROR' in raw:
                 break
         self.log.add('g4_at_failed', raw_hex=raw.hex())
-        raise RuntimeError('Could not connect to the G4 handset')
+        raise RuntimeError(f'Could not connect to the {self.protocol} handset')
 
     def close(self):
         save_log(self.output / 'result.log', self.rows)
@@ -139,6 +139,26 @@ class G4Client:
             return True
         return False
 
+    def validate_local_command(self, text):
+        commands = ('F001\r', 'F003\r', 'F017\r', 'F194\r', 'F184\r',
+                    'F000 0\r', 'F000 *\r', 'F000 #\r',
+                    'F950 S\r', 'F950 O\r', 'F950 DIR\r')
+        navigation = (re.fullmatch(r'F950 CD [\x21-\x7e]+\r', text)
+                      or text in tuple(f'F950 {d}:\r' for d in 'CDEZ'))
+        filemgrkey = re.fullmatch(r'F952 (3|4) 00100001 (004|006) 1(?: ([0-9A-F]{2}))?\r', text)
+        if filemgrkey:
+            operation, offset, value = filemgrkey.groups()
+            if (operation == '3' and value is not None
+                    or operation == '4' and value is None
+                    or operation == '4' and offset == '004' and value not in ('00', '01')
+                    or operation == '4' and offset == '006'
+                    and value not in ('2A', '30', '39', '62', '63', '81', '9A')):
+                filemgrkey = None
+        nor_dbgflg = text in ('F011 3 0000033F\r',
+                              'F012 3 0000033F 00\r', 'F012 3 0000033F 02\r')
+        if text not in commands and not navigation and not filemgrkey and not nor_dbgflg:
+            raise ValueError('This operation is not supported on G4')
+
     def request(self, name, wire, stream=False):
         command = ccpu_command(wire)
         is_ccpu = command is not None
@@ -149,24 +169,9 @@ class G4Client:
                     or int.from_bytes(wire[7:9], 'big') != len(wire) - 9):
                 raise ValueError('This operation is not supported on G4')
             text = wire[9:].decode('ascii')
-            commands = ('F001\r', 'F003\r', 'F017\r', 'F194\r', 'F184\r',
-                        'F000 0\r', 'F000 *\r', 'F000 #\r',
-                        'F950 S\r', 'F950 O\r', 'F950 DIR\r')
-            navigation = (re.fullmatch(r'F950 CD [\x21-\x7e]+\r', text)
-                          or text in tuple(f'F950 {d}:\r' for d in 'CDEZ'))
-            dbgflg = re.fullmatch(r'F952 (3|4) 00100001 (004|006) 1(?: ([0-9A-F]{2}))?\r', text)
-            if dbgflg:
-                operation, offset, value = dbgflg.groups()
-                if (operation == '3' and value is not None
-                        or operation == '4' and value is None
-                        or operation == '4' and offset == '004' and value not in ('00', '01')
-                        or operation == '4' and offset == '006'
-                        and value not in ('2A', '30', '39', '62', '63', '81', '9A')):
-                    dbgflg = None
-            if text not in commands and not navigation and not dbgflg:
-                raise ValueError('This operation is not supported on G4')
+            self.validate_local_command(text)
         if not self.synchronized:
-            raise RuntimeError('G4 response was incomplete; open a new session before another request')
+            raise RuntimeError(f'{self.protocol} response was incomplete; open a new session before another request')
         delay = self.next_request_at - time.monotonic()
         if delay > 0:
             time.sleep(delay)
@@ -189,28 +194,28 @@ class G4Client:
                         row['reads'].append(dict(endpoint=hex(self.selected['bulk_in']), hex=raw.hex()))
                     self.pending.extend(self.decoder.feed(raw))
                     if self.decoder.errors:
-                        raise RuntimeError('malformed G4 escaped frame: ' + str(self.decoder.errors))
+                        raise RuntimeError(f'malformed {self.protocol} escaped frame: ' + str(self.decoder.errors))
                 while self.pending:
                     frame = self.pending.pop(0)
                     if self._notification(frame):
                         continue
                     if complete:
-                        raise RuntimeError(f'unexpected extra G4 response on route {frame["route_hex"]}'
+                        raise RuntimeError(f'unexpected extra {self.protocol} response on route {frame["route_hex"]}'
                                            f' (payload {frame["payload_hex"]})')
                     if frame['route_hex'] != entry.DEVICE_ROUTE.hex():
-                        raise RuntimeError(f'unexpected G4 reply route {frame["route_hex"]}'
+                        raise RuntimeError(f'unexpected {self.protocol} reply route {frame["route_hex"]}'
                                            f' (payload {frame["payload_hex"]})')
                     body = bytes.fromhex(frame['payload_hex'])
                     if is_ccpu:
                         if len(body) < 3 or body[:2] != command[:2]:
-                            raise RuntimeError('G4 CCPU reply does not match request')
+                            raise RuntimeError(f'{self.protocol} CCPU reply does not match request')
                         parsed = dict(kind='ccpu', payload_hex=body.hex(),
                                       command_hex=body[:2].hex(), status=body[2],
                                       data_hex=body[3:].hex())
                     else:
                         parsed = decode(body)
                         if parsed['kind'] != 'local':
-                            raise RuntimeError('unexpected G4 response type')
+                            raise RuntimeError(f'unexpected {self.protocol} response type')
                     row['frames'].append(parsed)
                     if is_ccpu or parsed['status'] != 1:
                         complete = True
@@ -218,13 +223,13 @@ class G4Client:
                     break
             if self.decoder.buf or self.decoder.active:
                 row['remaining_hex'] = self.decoder.buf.hex()
-                raise RuntimeError('incomplete G4 reply frame')
+                raise RuntimeError(f'incomplete {self.protocol} reply frame')
             if not complete:
                 response_kind = 'CCPU' if is_ccpu else 'local'
-                raise TimeoutError(f'G4 {response_kind} response timeout')
+                raise TimeoutError(f'{self.protocol} {response_kind} response timeout')
             for frame in self.pending:
                 if not self._notification(frame):
-                    raise RuntimeError(f'unexpected extra G4 response on route {frame["route_hex"]}'
+                    raise RuntimeError(f'unexpected extra {self.protocol} response on route {frame["route_hex"]}'
                                        f' (payload {frame["payload_hex"]})')
             self.pending.clear()
             self.synchronized = True
@@ -264,17 +269,17 @@ class G4Client:
 
     def switch_mode(self, mode):
         if mode not in (0, 1):
-            raise ValueError('unsupported G4 session mode')
+            raise ValueError(f'unsupported {self.protocol} session mode')
         wire = entry.frame(entry.HOST_ROUTE, bytes((0xc1, 1, mode)))
         self.log.artifact('exit-request.bin' if mode == 0 else 'entry-request.bin', wire)
         self.usb.write(self.selected['bulk_out'], wire)
 
     def finish(self):
-        result = self.finish_result = dict(protocol='G4', finalize_attempted=False,
+        result = self.finish_result = dict(protocol=self.protocol, finalize_attempted=False,
                                            finalize_written=False)
         try:
             if not self.prepare_session():
-                raise RuntimeError('G4 session is not ready')
+                raise RuntimeError(f'{self.protocol} session is not ready')
             row = self.request('F001/release-route', local_frame(b'F001\r'))
             if not version_ready(row):
                 raise RuntimeError('F001 did not return a version')
@@ -287,10 +292,12 @@ class G4Client:
             save_log(self.output / 'finish.log', result)
 
 
-def prepare_with_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=None):
+def prepare_with_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=None, client_type=None):
     require_usb_ids(SimpleNamespace(vid=vid, pid=pid))
+    protocol = 'G4' if client_type is None else client_type.protocol
+    client_type = G4Client if client_type is None else client_type
     if test_pid is not None and test_pid != pid:
-        raise ValueError('G4 keeps the same USB PID; --test-pid must match --pid')
+        raise ValueError(f'{protocol} keeps the same USB PID; --test-pid must match --pid')
     temporary = None
     if output is None:
         temporary = tempfile.TemporaryDirectory(prefix='moapstool-g4-')
@@ -298,10 +305,10 @@ def prepare_with_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=Non
     else:
         root = Path(output)
     root.mkdir(parents=True, exist_ok=False)
-    summary = dict(protocol='G4', entry_needed=False, request_written=False, prepared=False)
+    summary = dict(protocol=protocol, entry_needed=False, request_written=False, prepared=False)
     client = None
     try:
-        client = G4Client(root / 'probe', timeout, vid=vid, pid=pid, quiet=True)
+        client = client_type(root / 'probe', timeout, vid=vid, pid=pid, quiet=True)
         try:
             already_test = local_ok(client.request('F194/detect-existing-mode', local_frame(b'F194\r')))
         except TimeoutError:
@@ -309,10 +316,10 @@ def prepare_with_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=Non
         if already_test:
             summary['prepared'] = client.prepare_session()
             if summary['prepared'] and client.version_text:
-                console('Sharp G4 Maker version: ' + client.version_text.replace('\r', ' / '), flush=True)
+                console(f'Sharp {protocol} Maker version: ' + client.version_text.replace('\r', ' / '), flush=True)
             return 0 if summary['prepared'] else 1
         summary['entry_needed'] = True
-        console('Requesting Sharp Maker mode (G4)...', file=sys.stderr, flush=True)
+        console(f'Requesting Sharp Maker mode ({protocol})...', file=sys.stderr, flush=True)
         try:
             client.switch_mode(1)
             summary['request_written'] = True
@@ -329,18 +336,18 @@ def prepare_with_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=Non
             for device in devices:
                 usb.util.dispose_resources(device)
             if count > 1:
-                raise RuntimeError('multiple G4 devices appeared after entry')
+                raise RuntimeError(f'multiple {protocol} devices appeared after entry')
             if count == 0:
                 absent = True
             elif absent:
                 summary['usb_reenumeration_seen'] = True
                 attempt += 1
-                client = G4Client(root / f'after-entry-{attempt}', timeout, vid=vid, pid=pid, quiet=True)
+                client = client_type(root / f'after-entry-{attempt}', timeout, vid=vid, pid=pid, quiet=True)
                 try:
                     summary['prepared'] = client.prepare_session()
                     if summary['prepared']:
                         if client.version_text:
-                            console('Sharp G4 Maker version: ' + client.version_text.replace('\r', ' / '), flush=True)
+                            console(f'Sharp {protocol} Maker version: ' + client.version_text.replace('\r', ' / '), flush=True)
                         return 0
                 except TimeoutError:
                     pass
@@ -348,7 +355,7 @@ def prepare_with_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=Non
                     client.close()
                     client = None
             time.sleep(.25)
-        raise RuntimeError('G4 entry was not confirmed by F194/F184/F001')
+        raise RuntimeError(f'{protocol} entry was not confirmed by its session handshake')
     except BaseException as error:
         summary['error'] = repr(error)
         raise
