@@ -132,9 +132,7 @@ class G4Client:
                 and body in (b'\xc1\x01\x00', b'\xc1\x0e\x00', b'\xc1\x0f\x00')):
             self.log.add('g4_startup_notification', payload_hex=body.hex())
             return True
-        # SH-08C also sends these mode/control notifications on the C0 bulk
-        # channel. They can precede or follow the local command's reply.
-        if route in ('012015', '011001'):
+        if route.startswith('01'):
             self.log.add('g4_mode_notification', route_hex=route, payload_hex=body.hex())
             return True
         return False
