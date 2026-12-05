@@ -10,6 +10,7 @@ import sys
 import time
 import protocol.shtestmode.entry as probe
 import protocol.shtestmode.pdtf_codec as codec
+import protocol.shtestmode.pdtp_codec as pdtp_codec
 from crypto.misty1 import FormatError
 from protocol.logging import ToolLog
 from protocol.makercmd.profiles import PROTOCOLS as FUJITSU_PROTOCOLS, G3_USB_PROTOCOLS
@@ -17,8 +18,11 @@ from crypto.models import DEFAULT_ID, device_name
 from common.cli import require_usb_ids
 from common.progress import bar
 from function.symbian_archive import PROTOCOL, validate_plan
+import function.sharp_g3_archive as sharp_g3_archive
 
 REBOOT_SETTLE_SECONDS = 60
+SHARP_G3_REBOOT_SETTLE_SECONDS = 30
+SHARP_PDTP_PROTOCOLS = ('G1', 'G3')
 
 
 def validate_protocol(args):
@@ -33,8 +37,8 @@ def validate_protocol(args):
     if protocol is None:
         protocol = 'G5'
     if vendor == 'sharp':
-        if protocol not in ('G4', 'G5'):
-            raise FormatError('Sharp PDTF supports --protocol G4|G5')
+        if protocol not in ('G1', 'G3', 'G4', 'G5'):
+            raise FormatError('Sharp PDTF supports --protocol G1|G3|G4|G5')
         return protocol
     if protocol not in FUJITSU_PROTOCOLS:
         raise FormatError('unsupported PDTF protocol')
@@ -49,6 +53,14 @@ def uses_g3_protocol(args):
     if vendor is None:
         return protocol == 'G3'
     return False
+
+
+def uses_sharp_pdtp(args):
+    return getattr(args, 'vendor', None) == 'sharp' and validate_protocol(args) in SHARP_PDTP_PROTOCOLS
+
+
+def uses_sharp_g3(args):
+    return getattr(args, 'vendor', None) == 'sharp' and validate_protocol(args) == 'G3'
 
 
 def uses_sharp_g4(args):
@@ -114,7 +126,7 @@ class Session:
         self.usb = probe.USB(devices[0],util,args,self.log)
         try:
             config = self.usb.configure()
-            if uses_sharp_g4(self.args):
+            if uses_sharp_pdtp(self.args) or uses_sharp_g4(self.args):
                 selected = probe.select_transport(config, self.args.interface, normal=True, model=0)
                 self.usb.claim(selected)
                 self.usb.negotiate(selected, cleanup=True, allow_closed=True)
@@ -235,7 +247,7 @@ class Session:
             payload = self.next(max(.001,end-time.monotonic()))
             if (uses_sharp_g4(self.args) and payload[:2] == b'\xc6\x81'
                     and payload[2:].strip() in (b'ERR', b'NG', b'NG >')):
-                raise FormatError('SH-08C Maker answered ModeInfo with '
+                raise FormatError(f'Sharp {validate_protocol(self.args)} Maker answered ModeInfo with '
                                   + payload[2:].decode('ascii').strip()
                                   + '; PDTF application is not ready')
             row = codec.decode_device(payload)
@@ -277,6 +289,7 @@ class Session:
 
 def enter(args,root,direction):
     g3 = uses_g3_protocol(args)
+    sharp_pdtp = uses_sharp_pdtp(args)
     sharp_g4 = uses_sharp_g4(args)
     if args.in_pdtf:
         return
@@ -286,7 +299,7 @@ def enter(args,root,direction):
                '--set-configuration','1','--fresh-session','--switch-pdtf',
                '--listen-seconds',str(args.entry_wait), '--request',direction,
                '--output',str(destination)]
-    if sharp_g4:
+    if sharp_pdtp or sharp_g4:
         command.extend(['--preflight-at', '--require-preparation', '--switch-selector', '0x81'])
         if direction == 'export':
             command.append('--preflight-status')
@@ -304,7 +317,8 @@ def enter(args,root,direction):
     if code or not result.get('mode_switch_written') or not result.get('usb_reappearance_seen'):
         raise FormatError('PDTF entry/re-enumeration was not confirmed; see entry capture')
     if not g3:
-        settle('USB reconnected. Startup wait')
+        seconds = SHARP_G3_REBOOT_SETTLE_SECONDS if sharp_pdtp else REBOOT_SETTLE_SECONDS
+        settle('USB reconnected. Startup wait', seconds)
 
 
 def finish_existing(args,root=None):
@@ -406,6 +420,8 @@ def reset_device(args,output=None,apply=False):
     if not apply:
         raise FormatError('reset requires --yes; user data will be erased')
     validate_protocol(args)
+    if uses_sharp_pdtp(args):
+        raise FormatError('Sharp G1/G3 PDTP reset is not implemented yet')
     identity = getattr(args,'id',DEFAULT_ID)
     codec.set_id(identity, max_len=max_id_length(args))
     reboot_timeout = getattr(args,'reboot_timeout',120)
@@ -471,6 +487,158 @@ def reset_device(args,output=None,apply=False):
         checkpoint()
 
 
+def _wait_g3(session, log, expected_kinds, seconds, *, ignore_mode_zero=True, protocol='G3'):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        payload = session.next(max(0.001, deadline - time.monotonic()))
+        row = pdtp_codec.decode_device(payload, protocol=protocol)
+        if ignore_mode_zero and row['kind'] == 'mode-change-zero':
+            log.add('other_reply', kind=row['kind'], mode_raw=row['mode_raw'], payload_hex=row['payload_hex'])
+            continue
+        if row['kind'] == 'cancel':
+            raise FormatError(f'Sharp {protocol} PDTP cancelled by handset: ' + str(row))
+        if row.get('fatal'):
+            raise FormatError(f'Sharp {protocol} PDTP fatal device status: '
+                              + str({k: v for k, v in row.items() if k != 'data'}))
+        if row['kind'] in expected_kinds:
+            return row
+        log.add('other_reply', **{k: v for k, v in row.items() if k != 'data'})
+    raise TimeoutError(f'Sharp {protocol} PDTP expected reply not received')
+
+
+def _wait_sharp_pdtp_ready(session, log, protocol, response_timeout):
+    try:
+        _wait_g3(session, log, {'mode-change-zero'}, 3.0, ignore_mode_zero=False, protocol=protocol)
+    except TimeoutError:
+        pass
+    ready_deadline = time.monotonic() + response_timeout
+    ready = False
+    while time.monotonic() < ready_deadline:
+        session.send(pdtp_codec.init_check(protocol))
+        init_reply = _wait_g3(
+            session, log, {'init-reply'}, max(0.001, ready_deadline - time.monotonic()),
+            protocol=protocol,
+        )
+        if init_reply['status'] == 0:
+            ready = True
+            break
+        if init_reply['status'] == 0x10:
+            log.add('g3_init_waiting', status=init_reply['status'])
+            remaining = ready_deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(1.0, remaining))
+            continue
+        raise FormatError(f"Sharp {protocol} PDTP init check rejected: status=0x{init_reply['status']:02X}")
+    if not ready:
+        raise TimeoutError(f'Sharp {protocol} PDTP application did not become ready (init status=0x10)')
+
+
+def backup_capture_sharp_g3(args, root, identity):
+    protocol = validate_protocol(args)
+    if getattr(args, 'select', None) or getattr(args, 'select_list', None) or getattr(args, 'selector_file', None):
+        raise FormatError(f'Sharp {protocol} PDTP transfers the full handset manifest automatically; '
+                          '--select/--select-list/--selector-file are not supported')
+    device_name(getattr(args, 'device', None))
+    require_usb_ids(args)
+    pdtp_codec.validate_identity(identity)
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    invalidate_metadata(root / 'capture.json')
+    log = Log(root, save_log=args.savelog, verbose=args.verbose, capture=True)
+    result = {
+        'format': sharp_g3_archive.CAPTURE_FORMAT,
+        'protocol': sharp_g3_archive.PROTOCOL,
+        'pdtp_protocol': protocol,
+        'device': args.device,
+        'identity': identity,
+        'get_complete': False,
+    }
+    digest = hashlib.sha256()
+    size = frames = 0
+    warnings = []
+    try:
+        enter(args, root, 'export')
+        with Session(args, log) as session, bar(desc=f'Sharp {protocol} PDTP backup', unit='B', unit_scale=True) as progress:
+            _wait_sharp_pdtp_ready(session, log, protocol, args.response_timeout)
+            session.send(pdtp_codec.start_session(pdtp_codec.MODE_TRANSFER, identity, protocol=protocol))
+            _wait_g3(session, log, {'start-reply'}, args.response_timeout, protocol=protocol)
+            session.send(pdtp_codec.transfer_info(protocol))
+            info = _wait_g3(session, log, {'transfer-info'}, args.response_timeout, protocol=protocol)
+            result['handset_timestamp'] = info.get('timestamp', '')
+
+            end = time.monotonic() + args.transfer_timeout
+            with (root / 'backup-stream.partial.bin').open('wb') as stream:
+                while time.monotonic() < end and not result['get_complete']:
+                    burst = bytearray() if protocol == 'G1' else None
+                    session.send(pdtp_codec.get_data(protocol))
+                    while time.monotonic() < end:
+                        row = _wait_g3(
+                            session, log,
+                            {'get-data-more', 'get-data-burst-end'},
+                            args.response_timeout,
+                            protocol=protocol,
+                        )
+                        data = row['data']
+                        if data:
+                            frames += 1
+                            if burst is not None:
+                                burst.extend(data)
+                            else:
+                                stream.write(data)
+                                stream.flush()
+                                digest.update(data)
+                                size += len(data)
+                                progress.update(len(data))
+                        if row['status']:
+                            warning = {
+                                'frame': frames,
+                                'opcode': row['opcode'],
+                                'status': row['status'],
+                                'tail_flag': row['tail_flag'],
+                            }
+                            warnings.append(warning)
+                            log.add('g3_warning', **warning)
+                        if row['kind'] == 'get-data-more':
+                            continue
+                        if not row['final'] and not row['more']:
+                            raise FormatError(f'unexpected Sharp {protocol} PDTP burst end flag: '
+                                              + str({k: v for k, v in row.items() if k != 'data'}))
+                        if burst is not None:
+                            chunk = pdtp_codec.decode_g1_get_data_burst(bytes(burst))
+                            if chunk:
+                                stream.write(chunk)
+                                stream.flush()
+                                digest.update(chunk)
+                                size += len(chunk)
+                                progress.update(len(chunk))
+                        if row['final']:
+                            result['get_complete'] = True
+                            break
+                        if row['more']:
+                            break
+            if not result['get_complete']:
+                raise TimeoutError(f'Sharp {protocol} PDTP Get total deadline exceeded')
+            (root / 'backup-stream.partial.bin').replace(root / 'backup-stream.bin')
+            session.send(pdtp_codec.end_mode(protocol))
+            _wait_g3(session, log, {'end-reply'}, args.response_timeout, protocol=protocol)
+            session.send(pdtp_codec.finish_session(0, protocol))
+            _wait_g3(session, log, {'finish-reply'}, args.response_timeout, protocol=protocol)
+            result.update(
+                stream_file='backup-stream.bin',
+                bytes=size,
+                frames=frames,
+                sha256=digest.hexdigest(),
+                warnings=warnings,
+            )
+            finish_transfer(session, result)
+        return result
+    except BaseException as exc:
+        result['error'] = repr(exc)
+        raise
+    finally:
+        write_metadata(root / 'capture.json', result)
+
+
 def backup_capture(args,root,identity=None):
     device_name(getattr(args, 'device', None))
     require_usb_ids(args)
@@ -478,6 +646,8 @@ def backup_capture(args,root,identity=None):
     if identity is None:
         arg_id = getattr(args, 'id', None)
         identity = DEFAULT_ID if arg_id is None else arg_id
+    if uses_sharp_pdtp(args):
+        return backup_capture_sharp_g3(args, root, identity)
     codec.set_id(identity, max_len=max_id_length(args))
     selector, selector_is_file, selection_label = resolve_backup_selector(args)
     root = Path(root)
@@ -524,10 +694,95 @@ def backup_capture(args,root,identity=None):
         write_metadata(root/'capture.json',result)
 
 
+def upload_sharp_pdtp(args, root, output=None, apply=False, *, prepared_here=False):
+    device_name(getattr(args, 'device', None))
+    require_usb_ids(args)
+    protocol = validate_protocol(args)
+    plan = sharp_g3_archive.validate_plan(root, args.device, decrypt=not prepared_here)
+    pdtp_codec.validate_identity(plan['pdtf_id'])
+    if not apply:
+        raise FormatError('restore requires --yes')
+    destination = Path(output or ('logs/sharp-pdtp-restore-' + str(time.time_ns())))
+    destination.mkdir(parents=True, exist_ok=True)
+    log = Log(destination, save_log=args.savelog, verbose=args.verbose)
+    result = {
+        'protocol': sharp_g3_archive.PROTOCOL,
+        'pdtp_protocol': protocol,
+        'device': plan['device'],
+        'identity': plan['pdtf_id'],
+        'bytes': plan['bytes'],
+        'records': len(plan['records']),
+        'put_complete': False,
+    }
+    try:
+        enter(args, destination, 'import')
+        with Session(args, log) as session, bar(total=plan['bytes'], desc=f'Sharp {protocol} PDTP restore', unit='B', unit_scale=True) as progress:
+            _wait_sharp_pdtp_ready(session, log, protocol, args.response_timeout)
+            session.send(pdtp_codec.start_session(pdtp_codec.MODE_RESTORE, plan['pdtf_id'], protocol=protocol))
+            start_reply = _wait_g3(session, log, {'start-reply'}, args.response_timeout, protocol=protocol)
+            if start_reply['status'] != 0:
+                raise FormatError(f"Sharp {protocol} PDTP restore start rejected: status=0x{start_reply['status']:02X}")
+            timestamp = time.strftime('%Y%m%d%H%M%SZ', time.gmtime())
+            result['host_timestamp'] = timestamp
+            session.send(pdtp_codec.restore_info(timestamp, protocol=protocol))
+            info_reply = _wait_g3(session, log, {'restore-info'}, args.response_timeout, protocol=protocol)
+            if info_reply['status'] != 0:
+                raise FormatError(f"Sharp {protocol} PDTP restore info rejected: status=0x{info_reply['status']:02X}")
+
+            raw_stream = (Path(root) / plan['stream_file']).read_bytes()
+            frames = 0
+            warnings = []
+            deadline = time.monotonic() + args.transfer_timeout
+            for frame_bytes, tail_flag, progress_bytes in pdtp_codec.iter_put_data_frames(raw_stream, protocol=protocol):
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f'Sharp {protocol} PDTP Put total deadline exceeded')
+                session.send(frame_bytes)
+                remaining = max(0.001, deadline - time.monotonic())
+                wait_sec = min(remaining, max(args.response_timeout, 120.0) if tail_flag == pdtp_codec.PUT_TAIL_FINAL else args.response_timeout)
+                reply = _wait_g3(session, log, {'put-reply'}, wait_sec, protocol=protocol)
+                frames += 1
+                if reply['status']:
+                    warning = {
+                        'frame': frames,
+                        'opcode': reply['opcode'],
+                        'status': reply['status'],
+                        'tail_flag': reply['tail_flag'],
+                    }
+                    warnings.append(warning)
+                    log.add('pdtp_put_warning', **warning)
+                if reply['tail_flag'] != tail_flag:
+                    raise FormatError(
+                        f"Sharp {protocol} PDTP put-reply tail_flag mismatch: "
+                        f"expected 0x{tail_flag:02X}, got 0x{reply['tail_flag']:02X}"
+                    )
+                if progress_bytes:
+                    progress.update(progress_bytes)
+
+            result.update(
+                put_complete=True,
+                confirmed_bytes=len(raw_stream),
+                confirmed_frames=frames,
+                warnings=warnings,
+            )
+            session.send(pdtp_codec.end_mode(protocol))
+            _wait_g3(session, log, {'end-reply'}, args.response_timeout, protocol=protocol)
+            session.send(pdtp_codec.finish_session(0, protocol))
+            _wait_g3(session, log, {'finish-reply'}, args.response_timeout, protocol=protocol)
+            finish_transfer(session, result)
+        return result
+    except BaseException as exc:
+        result['error'] = repr(exc)
+        raise
+    finally:
+        write_report(destination / 'result.log', result)
+
+
 def upload(args,root,output=None,apply=False,*,prepared_here=False):
     device_name(getattr(args, 'device', None))
     require_usb_ids(args)
     validate_protocol(args)
+    if uses_sharp_pdtp(args):
+        return upload_sharp_pdtp(args, root, output, apply, prepared_here=prepared_here)
     plan = validate_plan(root,args.device,decrypt=not prepared_here)
     codec.set_id(plan['pdtf_id'], max_len=max_id_length(args))
     summary = {'protocol':PROTOCOL,'device':plan['device'],'bytes':plan['bytes'],

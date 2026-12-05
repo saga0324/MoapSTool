@@ -85,7 +85,7 @@ def parse_listing(frames):
 
 
 def prepare_session(client):
-    if getattr(client, 'protocol', None) in ('G3', 'G4'):
+    if getattr(client, 'protocol', None) in ('G1', 'G3', 'G4'):
         return client.prepare_session()
     row = client.request('F194/preflight', local_frame(b'F194\r'))
     if any(f.get('text') == 'NON\r' for f in row['frames']):

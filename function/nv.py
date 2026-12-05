@@ -386,8 +386,8 @@ def validate_protocol(args, parser=None):
     if args.transport == 'fujitsu' and getattr(args, 'protocol', None) not in fm.PROTOCOLS:
         error = 'Fujitsu NV requires --protocol G1|G2|G3|G4|G5'
     elif args.transport == 'sharp':
-        if args.protocol not in ('G3', 'G4', 'G5'):
-            error = 'Sharp NV/memory operations require --protocol G3|G4|G5'
+        if args.protocol not in ('G1', 'G3', 'G4', 'G5'):
+            error = 'Sharp NV/memory operations require --protocol G1|G3|G4|G5'
     if error:
         if parser is not None:
             parser.error(error)

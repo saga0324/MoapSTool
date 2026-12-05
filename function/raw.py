@@ -55,7 +55,7 @@ def usb_io(args, vendor, log, stack):
                                          protocol=args.protocol, port=args.port)
         client.connect(negotiate=False, device=transport.dev)
         ep_out, ep_in = client.ep_out, client.ep_in
-    elif args.protocol in ('G3', 'G4'):
+    elif args.protocol in ('G1', 'G3', 'G4'):
         selected = usb.select_transport(config, 0)
         ep_out, ep_in = selected['bulk_out'], selected['bulk_in']
     else:

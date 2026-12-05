@@ -2,7 +2,7 @@
 from common.cli import run_cli, ArgumentParser, add_protocol_argument, add_usb_arguments
 from common.io import console, logging_enabled, configure_logging
 
-from common.io import metadata_exists
+from common.io import read_metadata, metadata_exists
 from common.cli import OFFLINE_PDTF, MODEL_PDTF, require_usb_ids
 import argparse
 import math
@@ -11,8 +11,14 @@ import sys
 import time
 from crypto.misty1 import FormatError
 from crypto.models import DEFAULT_ID, device_name
+import function.sharp_g3_archive as g3_archive
 import function.symbian_archive as archive
+import crypto.sharp_g3_cp as g3_crypto
 import crypto.symbian_cp as crypto
+
+
+def _is_sharp_pdtp(args):
+    return args.vendor == 'sharp' and getattr(args, 'protocol', None) in ('G1', 'G3')
 
 
 def parser_for_tool(vendor=None):
@@ -25,8 +31,8 @@ def parser_for_tool(vendor=None):
         add_protocol_argument(flags, 'fujitsu', default=suppress,
                               help='Fujitsu protocol (G1/G2/G3/G4/G5)')
     elif vendor == 'sharp':
-        add_protocol_argument(flags, 'sharp', default=suppress,
-                              help='Sharp platform (G4/G5)')
+        flags.add_argument('--protocol', choices=('G1', 'G3', 'G4', 'G5'), type=str.upper,
+                           default=suppress, help='Sharp platform (G1/G3/G4/G5)')
     else:
         add_protocol_argument(flags, None, default=suppress,
                               help='Platform protocol (G1/G2/G3/G4/G5)')
@@ -81,7 +87,11 @@ def parser_for_tool(vendor=None):
 def summary(m):
     console(f"Model: {m['device']}; plaintext native records: {len(m['records']):,}")
     if m.get('summary'):
-        console(f"Files and directories: {m['summary']['files_and_directories']:,}; file content: {m['summary']['content_bytes']:,} bytes")
+        s = m['summary']
+        line = f"Files and directories: {s['files_and_directories']:,}; file content: {s['content_bytes']:,} bytes"
+        if 'pa_int_items' in s or 'pa_buf_items' in s:
+            line += f"; PA properties: {s.get('pa_int_items', 0):,} int, {s.get('pa_buf_items', 0):,} buf"
+        console(line)
 
 
 def main(argv=None, *, vendor=None):
@@ -93,7 +103,7 @@ def main(argv=None, *, vendor=None):
         if args.vendor == 'fujitsu' and args.protocol is None:
             parser.error('Fujitsu PDTF requires --protocol G1|G2|G3|G4|G5')
         if args.vendor == 'sharp' and args.protocol is None:
-            parser.error('Sharp PDTF requires --protocol G4|G5')
+            parser.error('Sharp PDTF requires --protocol G1|G3|G4|G5')
     if not 1 <= args.timeout <= 60000 or args.response_timeout <= 0 or args.transfer_timeout <= 0 or not 10 <= args.entry_wait <= 300:
         parser.error('Timeout parameters are out of range')
     if args.command == 'reset' and (not math.isfinite(args.reboot_timeout) or not 1 <= args.reboot_timeout <= 600
@@ -101,9 +111,12 @@ def main(argv=None, *, vendor=None):
         parser.error('reset timeouts must be finite; --reboot-timeout must be in 1..600 seconds')
     if args.command == 'backup' and getattr(args, 'selector_file', None) and (getattr(args, 'select', None) or getattr(args, 'select_list', None)):
         parser.error('--selector-file cannot be combined with --select or --select-list')
+    if (args.command == 'backup' and _is_sharp_pdtp(args)
+            and (getattr(args, 'select', None) or getattr(args, 'select_list', None)
+                 or getattr(args, 'selector_file', None))):
+        parser.error(f'Sharp {args.protocol} PDTP transfers the full handset manifest automatically; '
+                     '--select/--select-list/--selector-file are not supported')
     if args.command not in OFFLINE_PDTF:
-        if args.vendor == 'sharp' and args.protocol == 'G3':
-            parser.error('Sharp G3 PDTF is not supported')
         require_usb_ids(args, parser)
     try:
         if args.device is not None:
@@ -131,40 +144,61 @@ def main(argv=None, *, vendor=None):
             console('Reset acknowledged. Reboot and normal USB verified.')
             console('Session: '+result['output'])
         elif args.command == 'unpack':
-            m = archive.unpack_capture(args.capture,args.output,args.id,args.device)
+            capture_protocol = read_metadata(Path(args.capture) / 'capture.json').get('protocol')
+            use_g3 = capture_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args)
+            m = (g3_archive if use_g3 else archive).unpack_capture(args.capture, args.output, args.id, args.device)
             summary(m)
             console('Plaintext backup saved: '+args.output)
         elif args.command == 'backup':
             from protocol.pdtf.symbian import backup_capture
             capture = Path(str(args.output)+'.capture')
             backup_capture(args,capture)
-            manifest = archive.unpack_capture(capture,args.output,args.id,args.device)
+            use_g3 = _is_sharp_pdtp(args)
+            manifest = (g3_archive if use_g3 else archive).unpack_capture(capture,args.output,args.id,args.device)
             summary(manifest)
-            if manifest.get('summary',{}).get('files_and_directories') == 0:
+            if (manifest.get('summary',{}).get('files_and_directories') == 0
+                    and manifest.get('summary',{}).get('pa_int_items', 0) == 0
+                    and manifest.get('summary',{}).get('pa_buf_items', 0) == 0):
                 console('PDTF returned no files. File backup incomplete.', failed=True, file=sys.stderr)
             console('Plaintext backup saved: '+args.output)
         elif args.command == 'inspect':
-            summary(archive.load_backup(args.backup,args.device))
+            backup_protocol = read_metadata(Path(args.backup) / 'backup.json').get('protocol')
+            use_g3 = backup_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args)
+            summary((g3_archive if use_g3 else archive).load_backup(args.backup, args.device))
             console('Backup validation passed')
         elif args.command == 'build':
-            from function.symbian_rebuild import build_backup
-            m = build_backup(args.backup,args.output,args.device)
+            backup_protocol = read_metadata(Path(args.backup) / 'backup.json').get('protocol')
+            use_g3 = backup_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args)
+            if use_g3:
+                m = g3_archive.build_backup(args.backup, args.output, args.device)
+            else:
+                from function.symbian_rebuild import build_backup
+                m = build_backup(args.backup, args.output, args.device)
             summary(m)
             console(f"Rebuilt backup saved: {args.output}; {len(m['changes']):,} files changed")
         elif args.command == 'prepare-restore':
-            plan = archive.prepare_restore(args.backup,args.output,device=args.device)
+            backup_protocol = read_metadata(Path(args.backup) / 'backup.json').get('protocol')
+            use_g3 = backup_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args)
+            plan = (g3_archive if use_g3 else archive).prepare_restore(args.backup, args.output, device=args.device)
             console(f"Restore plan saved: {args.output}; {len(plan['records']):,} CPs, {plan['bytes']:,} bytes; ID: {plan['pdtf_id']}")
         elif args.command == 'restore':
             root = Path(args.source)
             if metadata_exists(root/'backup.json'):
-                m = archive.load_backup(root,args.device)
+                backup_protocol = read_metadata(root / 'backup.json').get('protocol')
+                is_g3_backup = backup_protocol == g3_archive.PROTOCOL
+                if is_g3_backup != _is_sharp_pdtp(args):
+                    raise FormatError(
+                        f'Backup protocol ({backup_protocol}) does not match selected protocol ({args.protocol})'
+                    )
+                mod = g3_archive if is_g3_backup else archive
+                m = mod.load_backup(root, args.device)
                 if not args.apply:
                     raise FormatError('restore requires --yes')
-                destination = Path(args.output or 'logs/sharp-symbian-restore')
+                destination = Path(args.output or ('logs/sharp-pdtp-restore' if is_g3_backup else 'logs/sharp-symbian-restore'))
                 plan_root = destination/'plan'
-                archive.prepare_restore(root,plan_root,device=args.device)
+                mod.prepare_restore(root, plan_root, device=args.device)
                 from protocol.pdtf.symbian import upload
-                result = upload(args,plan_root,destination,True,prepared_here=True)
+                result = upload(args, plan_root, destination, True, prepared_here=True)
             else:
                 from protocol.pdtf.symbian import upload
                 result = upload(args,root,args.output,args.apply)
@@ -175,7 +209,8 @@ def main(argv=None, *, vendor=None):
         else:
             model = args.device
             data = Path(args.input).read_bytes()
-            out = crypto.cps_decode(data,args.id,model) if args.command == 'cpsdecode' else crypto.cps_encode(data,args.id,model)
+            cp_mod = g3_crypto if _is_sharp_pdtp(args) else crypto
+            out = cp_mod.cps_decode(data,args.id,model) if args.command == 'cpsdecode' else cp_mod.cps_encode(data,args.id,model)
             path = Path(args.output);path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(out)
             console(f'Saved {len(out):,} bytes: {path}')
         return 0

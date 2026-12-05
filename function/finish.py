@@ -84,7 +84,7 @@ def run(args):
     require_usb_ids(args)
     if args.vendor == 'fujitsu' and args.normal_pid is not None:
         raise ValueError('--normal-pid is for Sharp only; Fujitsu retains the supplied PID')
-    supported = FUJITSU_PROTOCOLS if args.vendor == 'fujitsu' else ('G3', 'G4', 'G5')
+    supported = FUJITSU_PROTOCOLS if args.vendor == 'fujitsu' else ('G1', 'G3', 'G4', 'G5')
     if args.protocol not in supported:
         raise ValueError('supported --protocol is required')
     if args.normal_pid is not None and (type(args.normal_pid) is not int or not 0 <= args.normal_pid <= 65535):
@@ -274,8 +274,8 @@ def main(argv=None):
     if args.vendor == 'fujitsu' and args.protocol not in FUJITSU_PROTOCOLS:
         parser.error('Fujitsu finish requires --protocol G1|G2|G3|G4|G5')
     if args.vendor == 'sharp':
-        if args.protocol not in ('G3', 'G4', 'G5'):
-            parser.error('Sharp finish supports --protocol G3|G4|G5')
+        if args.protocol not in ('G1', 'G3', 'G4', 'G5'):
+            parser.error('Sharp finish supports --protocol G1|G3|G4|G5')
     try:
         result = run(args)
         proof = 'serial + AT' if result.get('post_reboot_serial_verified') else 'USB + C0'

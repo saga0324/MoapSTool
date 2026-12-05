@@ -59,3 +59,12 @@ SYMBIAN_IDENTITY_TABLE = (b'l\x94\x01V\xf4t\x86\xd6\xee\xc1\x99\x99A\xd1qJR\xeez
  b'\xd4y\x98\xe7\x95\xe4\xc1\x9a\r2\xc2\x9a\xea\x9e\xda\xe6\x82\x930\xe6~\xf6\x03\xfbs\xee\x97\xaf'
  b'\xae\x1f\xd3~:\xb9\xe6\x9d|\x950\xbe\xaf\xbe\xb1=\x89\xa6\xe2\xe4~\xfaz\xd2\xe3(<7p\xbd\xf5\xac'
  b'A!p\x80\xee\xe9\x93H\x88@\x8f\xd31a\xda\x85\xb6oV@\xe4\xf6g\xa7\x9a\xed@)')
+
+SHARP_G3_IDENTITY_TABLE = bytes.fromhex(
+    '49c277b6d20588bdf417c944b7520df7c3be5bd03101574162adbf7173ed455f'
+    '68187aa8eb6692d6868c6bd30493cafe791c762a20e59a0f42e0cd1bdf474b63'
+    '0328023b1fec3e097e0cda8e10aeee9c805a37233dd86f25351eeaf0ccbbe3f1'
+    'f6e9112f2bce9ba022958fd9b483efc048266d0a84a421a67543fab82c7bc8fb'
+    '3f40bc725950b06c066e128754d4ac4e14b58dc44cde9985d16ae8fd27c15d97'
+    '3c969d323633f58169247db2c713a1db30bae74fd72e707894aa7ca75c199156'
+)

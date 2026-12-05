@@ -243,6 +243,12 @@ class G4Client:
         finally:
             save_log(self.output / 'result.log', self.rows)
 
+    def detect_existing_mode(self):
+        try:
+            return local_ok(self.request('F194/detect-existing-mode', local_frame(b'F194\r')))
+        except TimeoutError:
+            return False
+
     def prepare_session(self):
         if not local_ok(self.request('F194/preflight', local_frame(b'F194\r'))):
             return False
@@ -307,10 +313,7 @@ def prepare_with_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=Non
     client = None
     try:
         client = client_type(root / 'probe', timeout, vid=vid, pid=pid, quiet=True)
-        try:
-            already_test = local_ok(client.request('F194/detect-existing-mode', local_frame(b'F194\r')))
-        except TimeoutError:
-            already_test = False
+        already_test = client.detect_existing_mode()
         if already_test:
             summary['prepared'] = client.prepare_session()
             if summary['prepared'] and client.version_text:

@@ -177,13 +177,15 @@ def main(argv=None, *, fs_only=False):
     a = p.parse_args(argv)
     require_usb_ids(a, p)
     if a.protocol is None:
-        p.error('Sharp commands require --protocol G3|G4|G5')
+        p.error('Sharp commands require --protocol G1|G3|G4|G5')
     if not math.isfinite(a.timeout) or a.timeout <= 0:
         p.error('timeout must be positive')
     if a.action == 'prdflag' and a.state != 'read' and not a.yes:
         p.error('F000 on/off writes the production flag and requires --yes')
     if a.action == 'dbgflg' and a.protocol != 'G4':
-        p.error('Sharp dbgflg uses the G4 F011/F012 NOR path; G3 and G5 are not supported')
+        p.error('Sharp dbgflg uses the G4 F011/F012 NOR path; G1, G3 and G5 are not supported')
+    if a.protocol == 'G1' and a.action != 'prdflag':
+        p.error('This operation is not supported on G1')
     if (a.protocol == 'G3' and a.action == 'filemgrkey'
             and getattr(a, 'key', None) not in (None, 'digit0', 'digit9')):
         p.error('G3 filemgrkey supports --key digit0 or digit9')

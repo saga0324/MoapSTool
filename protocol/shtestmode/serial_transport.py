@@ -12,6 +12,7 @@ from common.io import save_log
 from .client import Client
 from .g4 import CaptureLog, G4Client
 from .g3 import G3Client
+from .g1 import G1Client
 from protocol.mcpc.framing import Decoder
 
 
@@ -20,7 +21,7 @@ def uses_serial(port=None, *, protocol='G5', vid=None, pid=None):
         return True
     if sys.platform != 'darwin':
         return False
-    if protocol in ('G3', 'G4'):
+    if protocol in ('G1', 'G3', 'G4'):
         return bool(matching_ports(vid, pid))
     return True
 
@@ -155,6 +156,10 @@ class SerialG4Client(G4Client):
 
 
 class SerialG3Client(G3Client, SerialG4Client):
+    pass
+
+
+class SerialG1Client(G1Client, SerialG4Client):
     pass
 
 

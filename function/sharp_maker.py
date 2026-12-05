@@ -15,17 +15,20 @@ from protocol.shtestmode.client import Client, prepare_session, find_sharp_devic
 
 def make_client(output, timeout=4, *, vid, pid, protocol='G5', existing_output=False,
                 serial_port=None, baud=115200, quiet=False):
-    from protocol.shtestmode.serial_transport import uses_serial, SerialClient, SerialG4Client, SerialG3Client
-    if protocol not in ('G3', 'G4', 'G5'):
-        raise ValueError('Sharp protocol must be G3, G4 or G5')
+    from protocol.shtestmode.serial_transport import (
+        uses_serial, SerialClient, SerialG4Client, SerialG3Client, SerialG1Client,
+    )
+    if protocol not in ('G1', 'G3', 'G4', 'G5'):
+        raise ValueError('Sharp protocol must be G1, G3, G4 or G5')
     if uses_serial(serial_port, protocol=protocol, vid=vid, pid=pid):
-        client = {'G3': SerialG3Client, 'G4': SerialG4Client, 'G5': SerialClient}[protocol]
+        client = {'G1': SerialG1Client, 'G3': SerialG3Client, 'G4': SerialG4Client, 'G5': SerialClient}[protocol]
         return client(output, timeout, vid=vid, pid=pid, port=serial_port, baud=baud,
                       existing_output=existing_output, quiet=quiet)
-    if protocol in ('G3', 'G4'):
+    if protocol in ('G1', 'G3', 'G4'):
         from protocol.shtestmode.g4 import G4Client
         from protocol.shtestmode.g3 import G3Client
-        client = G3Client if protocol == 'G3' else G4Client
+        from protocol.shtestmode.g1 import G1Client
+        client = {'G1': G1Client, 'G3': G3Client, 'G4': G4Client}[protocol]
         return client(output, timeout, vid=vid, pid=pid, existing_output=existing_output, quiet=quiet)
     return Client(output, timeout, vid=vid, pid=pid, existing_output=existing_output, quiet=quiet)
 
@@ -57,8 +60,8 @@ def activate_normal_c0(probe, transport, *, at_timeout=None):
 def enter_shtestmode(dev, output, timeout, entry_timeout, *, vid, pid, serial_port=None,
                      verify_normal=False, protocol='G5', baud=115200):
     require_usb_ids(SimpleNamespace(vid=vid, pid=pid))
-    if protocol not in ('G3', 'G4', 'G5'):
-        raise ValueError('Sharp protocol must be G3, G4 or G5')
+    if protocol not in ('G1', 'G3', 'G4', 'G5'):
+        raise ValueError('Sharp protocol must be G1, G3, G4 or G5')
     probe = load_entry_transport()
     log = probe.Log(output)
     result = {'normal_vid': hex(dev.idVendor), 'normal_pid': hex(dev.idProduct),
@@ -70,12 +73,12 @@ def enter_shtestmode(dev, output, timeout, entry_timeout, *, vid, pid, serial_po
                                           set_configuration=1, model=0, baud=baud), log)
     try:
         try:
-            options = dict(at_timeout=timeout) if protocol in ('G3', 'G4') else {}
+            options = dict(at_timeout=timeout) if protocol in ('G1', 'G3', 'G4') else {}
             selected = activate_normal_c0(probe, transport, **options)
             if verify_normal:
                 options = SimpleNamespace(normal_endian='big', timeout=max(1, int(timeout * 1000)))
                 probe.preflight_status(transport, selected, options, log, result)
-            mode = 1 if protocol in ('G3', 'G4') else 0x81
+            mode = 1 if protocol in ('G1', 'G3', 'G4') else 0x81
             wire = probe.frame(probe.HOST_ROUTE, bytes((0xc1, 1, mode)))
             log.artifact(f'c101{mode:02x}-request.bin', wire)
             result['write_attempted'] = True
@@ -144,10 +147,13 @@ def prepare_with_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=Non
     if uses_serial(serial_port, protocol=protocol, vid=vid, pid=pid):
         return prepare_serial_entry(output, timeout, entry_timeout, vid=vid, pid=pid,
                                     test_pid=test_pid, protocol=protocol, serial_port=serial_port, baud=baud)
-    if protocol in ('G3', 'G4'):
+    if protocol in ('G1', 'G3', 'G4'):
         from protocol.shtestmode.g4 import prepare_with_entry as prepare_g4
         options = {}
-        if protocol == 'G3':
+        if protocol == 'G1':
+            from protocol.shtestmode.g1 import G1Client
+            options['client_type'] = G1Client
+        elif protocol == 'G3':
             from protocol.shtestmode.g3 import G3Client
             options['client_type'] = G3Client
         if output is not None:
@@ -156,7 +162,7 @@ def prepare_with_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=Non
             return prepare_g4(Path(temporary) / 'session', timeout, entry_timeout,
                               vid=vid, pid=pid, test_pid=test_pid, **options)
     if protocol != 'G5':
-        raise ValueError('Sharp protocol must be G3, G4 or G5')
+        raise ValueError('Sharp protocol must be G1, G3, G4 or G5')
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
     summary = {'entry_needed': False, 'prepared': False}
@@ -197,8 +203,8 @@ def prepare_with_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=Non
 def prepare_serial_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=None,
                          protocol='G5', serial_port=None, baud=115200):
     from protocol.shtestmode.serial_transport import matching_ports
-    if protocol not in ('G3', 'G4', 'G5'):
-        raise ValueError('Sharp protocol must be G3, G4 or G5')
+    if protocol not in ('G1', 'G3', 'G4', 'G5'):
+        raise ValueError('Sharp protocol must be G1, G3, G4 or G5')
     if test_pid is not None and (type(test_pid) is not int or not 0 <= test_pid <= 65535):
         raise ValueError('test PID must be in 0..65535')
     target_pid = pid if test_pid is None else test_pid
@@ -214,7 +220,7 @@ def prepare_serial_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=N
                 summary['serial_port'] = client.port_info.device
                 summary['prepared'] = prepare_session(client)
                 if summary['prepared']:
-                    if protocol in ('G3', 'G4') and client.version_text:
+                    if protocol in ('G1', 'G3', 'G4') and client.version_text:
                         console(f'Sharp {protocol} Maker version: ' + client.version_text.replace('\r', ' / '), flush=True)
                     return 0
                 summary['serial_preflight_error'] = 'Maker handshake was rejected'
@@ -244,7 +250,7 @@ def prepare_serial_entry(output, timeout, entry_timeout, *, vid, pid, test_pid=N
             client.close()
         if not summary['prepared']:
             raise RuntimeError('Sharp Maker serial session preparation was not confirmed')
-        if protocol in ('G3', 'G4') and client.version_text:
+        if protocol in ('G1', 'G3', 'G4') and client.version_text:
             console(f'Sharp {protocol} Maker version: ' + client.version_text.replace('\r', ' / '), flush=True)
         return 0
     except BaseException as error:
