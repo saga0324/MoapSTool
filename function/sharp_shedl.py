@@ -8,7 +8,7 @@ import usb.core
 import usb.util
 
 from common.cli import ArgumentParser, add_usb_arguments
-from common.io import console, save_log
+from common.io import console, logging_enabled, save_log
 from function.sharp_maker import activate_normal_c0, load_entry_transport
 from protocol.shtestmode.client import find_sharp_devices
 
@@ -22,7 +22,9 @@ def main(argv=None):
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('timeout must be positive and finite')
 
-    output = args.output or Path('captures') / f'sharp-shedl-{time.time_ns()}'
+    output = args.output
+    if output is None and logging_enabled():
+        output = Path('captures') / f'sharp-shedl-{time.time_ns()}'
     try:
         probe = load_entry_transport()
         log = probe.Log(output)
@@ -58,8 +60,10 @@ def main(argv=None):
             result['error'] = f'{type(exc).__name__}: {exc}'
             raise
         finally:
-            save_log(output / 'result.log', result)
-        console(f'SHEDL request sent. Capture: {output.resolve()}')
+            if output is not None:
+                save_log(output / 'result.log', result)
+        capture = f' Capture: {output.resolve()}' if output is not None else ''
+        console('SHEDL request sent.' + capture)
         return 0
     except KeyboardInterrupt:
         console('Interrupted.', failed=True, file=sys.stderr)

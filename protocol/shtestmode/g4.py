@@ -253,7 +253,7 @@ class G4Client:
                 if (len(frames) != 1 or frames[0].get('text', '').strip() not in ('ERR', 'NON')):
                     return False
                 if not local_ok(self.request('F184/session-prepare', local_frame(b'F184\r'))):
-                    raise RuntimeError('Could not prepare the G4 session')
+                    raise RuntimeError(f'Could not prepare the {self.protocol} session')
                 if not local_ok(self.request('F194/verify', local_frame(b'F194\r'))):
                     return False
                 verified = self.request('F001/session-verify', local_frame(b'F001\r'))

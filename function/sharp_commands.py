@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-from common.io import console
+from common.io import console, logging_enabled
 from common.cli import run_cli, ArgumentParser, add_protocol_argument, add_usb_arguments
 import argparse
 import math
 from pathlib import Path
 import re
 import sys
+import tempfile
 import time
 import usb.core
 from common.cli import require_usb_ids, add_sharp_serial_arguments, sharp_serial_options
@@ -177,9 +178,6 @@ def main(argv=None, *, fs_only=False):
     require_usb_ids(a, p)
     if a.protocol is None:
         p.error('Sharp commands require --protocol G3|G4|G5')
-    explicit_output = a.output is not None
-    if not explicit_output:
-        a.output = Path('captures') / ('shtest-' + str(time.time_ns()))
     if not math.isfinite(a.timeout) or a.timeout <= 0:
         p.error('timeout must be positive')
     if a.action == 'prdflag' and a.state != 'read' and not a.yes:
@@ -204,36 +202,53 @@ def main(argv=None, *, fs_only=False):
                     raise ValueError('COPY source and destination file are identical')
         except ValueError as error:
             p.error(str(error))
+    needs_backup = (
+        (a.action == 'filemgrkey' and a.manager_action != 'read')
+        or (a.action == 'dbgflg' and a.debug_action != 'read')
+    )
+    explicit_output = a.output is not None
+    keep_capture = explicit_output or logging_enabled() or needs_backup
+    temporary = None
+    if not explicit_output:
+        if keep_capture:
+            a.output = Path('captures') / ('shtest-' + str(time.time_ns()))
+        else:
+            temporary = tempfile.TemporaryDirectory(prefix='moapstool-sharp-')
+            a.output = Path(temporary.name) / 'session'
     client = None
     try:
-        serial_options = sharp_serial_options(a)
-        client = make_client(a.output, a.timeout, vid=a.vid, pid=a.pid, protocol=a.protocol,
-                             quiet=True, **serial_options)
         try:
-            if a.action == 'prdflag':
-                success = production_flag(client, a.state)
-            elif a.action == 'filemgrkey':
-                success = filemgrkey_operation(client, a.manager_action, getattr(a, 'key', None))
-            elif a.action == 'dbgflg':
-                success = dbgflg_operation(client, a.debug_action)
-            elif a.action == 'ls':
-                success = list_directory(client, a.path)
-            else:
-                success = file_operation(client, a.action, a.path if a.action == 'delete' else a.source,
-                                         None if a.action == 'delete' else a.destination)
-        finally:
-            client.close()
-    except KeyboardInterrupt:
-        console('Interrupted.', failed=True, file=sys.stderr)
-        return 130
-    except (RuntimeError, ValueError, OSError, usb.core.USBError) as error:
-        console(error, failed=True, file=sys.stderr)
-        if client is not None:
-            console('Capture: ' + str(a.output.resolve()), failed=True, file=sys.stderr)
-        return 1
-    if a.action != 'filemgrkey' and (a.action in file_actions or explicit_output):
-        console('Capture: ' + str(a.output.resolve()))
-    return 0 if success else 1
+            serial_options = sharp_serial_options(a)
+            client = make_client(a.output, a.timeout, vid=a.vid, pid=a.pid, protocol=a.protocol,
+                                 quiet=True, **serial_options)
+            try:
+                if a.action == 'prdflag':
+                    success = production_flag(client, a.state)
+                elif a.action == 'filemgrkey':
+                    success = filemgrkey_operation(client, a.manager_action, getattr(a, 'key', None))
+                elif a.action == 'dbgflg':
+                    success = dbgflg_operation(client, a.debug_action)
+                elif a.action == 'ls':
+                    success = list_directory(client, a.path)
+                else:
+                    success = file_operation(client, a.action, a.path if a.action == 'delete' else a.source,
+                                             None if a.action == 'delete' else a.destination)
+            finally:
+                client.close()
+        except KeyboardInterrupt:
+            console('Interrupted.', failed=True, file=sys.stderr)
+            return 130
+        except (RuntimeError, ValueError, OSError, usb.core.USBError) as error:
+            console(error, failed=True, file=sys.stderr)
+            if client is not None and keep_capture:
+                console('Capture: ' + str(a.output.resolve()), failed=True, file=sys.stderr)
+            return 1
+        if a.action != 'filemgrkey' and (explicit_output or logging_enabled()):
+            console('Capture: ' + str(a.output.resolve()))
+        return 0 if success else 1
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
 
 
 if __name__ == '__main__':

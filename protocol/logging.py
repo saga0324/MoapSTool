@@ -37,6 +37,8 @@ class ToolLog:
         self.appended.add(name)
 
     def save(self, name, raw):
+        if self.root is None:
+            return
         (self.root / name).write_bytes(raw)
         self.add('artifact', file=name, length=len(raw), sha256=__import__('hashlib').sha256(raw).hexdigest())
 

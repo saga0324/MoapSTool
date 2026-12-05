@@ -307,14 +307,16 @@ def enter(args,root,direction):
         settle('USB reconnected. Startup wait')
 
 
-def finish_existing(args,root):
+def finish_existing(args,root=None):
     validate_protocol(args)
-    root = Path(root)
-    root.mkdir(parents=True,exist_ok=True)
-    log = Log(root,save_log=args.savelog,verbose=args.verbose,capture=True)
+    if root is not None:
+        root = Path(root)
+        root.mkdir(parents=True,exist_ok=True)
+    log = Log(root,save_log=args.savelog,verbose=args.verbose,capture=root is not None)
     with Session(args,log) as session:
         result = session.finish()
-    write_report(root/'result.log',result)
+    if root is not None:
+        write_report(root/'result.log',result)
     return result
 
 

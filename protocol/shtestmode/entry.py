@@ -7,7 +7,7 @@ from protocol.mcpc.usb import (USBTransport, parse_config, endpoint, timed_out,
 from protocol.logging import CaptureLog as Log
 from protocol.mcpc.usb import select_transport
 from common.cli import run_cli, ArgumentParser
-from common.io import console, print_result, save_log
+from common.io import console, logging_enabled, print_result, save_log
 
 import struct
 import sys
@@ -626,7 +626,9 @@ def main(argv=None, *, result_sink=None):
     result = {"version": VERSION, "action": args.action, "request_written": False,
               "normal_pc_transport_verified": False,
               "mode_info_reply_received": False, "frame_count": 0}
-    directory = args.output or Path("captures") / f"shpdtf-{args.action}-{time.time_ns()}"
+    directory = args.output
+    if directory is None and logging_enabled():
+        directory = Path("captures") / f"shpdtf-{args.action}-{time.time_ns()}"
     try:
         log = Log(directory)
     except OSError as exc:
@@ -649,11 +651,13 @@ def main(argv=None, *, result_sink=None):
         code = 1
     finally:
         result["exit_code"] = code
-        save_log(log.root / "result.log",result)
+        if log.root is not None:
+            save_log(log.root / "result.log",result)
         if result_sink is not None:
             result_sink.update(result)
         log.add("result", **result)
-        console(f"Capture: {log.root.resolve()}", failed=code != 0, file=sys.stderr if code != 0 else None, flush=True)
+        if log.root is not None:
+            console(f"Capture: {log.root.resolve()}", failed=code != 0, file=sys.stderr if code != 0 else None, flush=True)
     return code
 
 

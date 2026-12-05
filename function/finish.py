@@ -1,9 +1,10 @@
-from common.io import console
+from common.io import console, logging_enabled
 from common.cli import run_cli, ArgumentParser, add_protocol_argument
 from common.textlog import write_report
 import math
 from pathlib import Path
 import sys
+import tempfile
 import time
 
 import usb.core
@@ -114,7 +115,15 @@ def run(args):
             usb.util.dispose_resources(device)
         if existing:
             raise RuntimeError('normal PID already exists before END')
-    args.output.mkdir(parents=True, exist_ok=False)
+    output = args.output
+    temporary = None
+    if output is None:
+        if logging_enabled():
+            output = Path('captures') / ('finish-' + str(time.time_ns()))
+        else:
+            temporary = tempfile.TemporaryDirectory(prefix='moapstool-finish-')
+            output = Path(temporary.name) / 'finish'
+    output.mkdir(parents=True, exist_ok=False)
     result = dict(vendor=args.vendor, protocol=args.protocol, complete=False,
                   finalize_attempted=False, finalize_written=False, reboot_confirmed=False,
                   post_reboot_usb_verified=False,
@@ -123,7 +132,7 @@ def run(args):
     result['transport'] = 'serial' if serial_mode else 'usb'
 
     def checkpoint():
-        write_report(args.output / 'result.log', result)
+        write_report(output / 'result.log', result)
 
     checkpoint()
     client = None
@@ -133,7 +142,7 @@ def run(args):
                                     protocol=args.protocol, port=args.port)
             client.connect(negotiate=False)
         else:
-            client = make_client(args.output / 'request', args.timeout, vid=args.vid,
+            client = make_client(output / 'request', args.timeout, vid=args.vid,
                                   pid=args.pid, protocol=args.protocol, quiet=not args.verbose, **serial_options)
         try:
             if args.vendor == 'fujitsu':
@@ -175,6 +184,8 @@ def run(args):
             except (FSAccessError, RuntimeError, OSError, usb.core.USBError) as error:
                 result['old_handle_cleanup_error'] = repr(error)
         checkpoint()
+        if temporary is not None:
+            temporary.cleanup()
 
 
 def wait_serial_reboot(args, before, result, checkpoint):
@@ -257,7 +268,7 @@ def main(argv=None):
             command.add_argument('--port', type=int, choices=(0, 1, 2), default=0)
         command.add_argument('--timeout', type=float, default=5)
         command.add_argument('--reboot-timeout', type=float, default=120)
-        command.add_argument('--output', type=Path, default=Path('captures') / ('finish-' + str(time.time_ns())))
+        command.add_argument('--output', type=Path, default=None, help='optional capture directory')
         command.add_argument('-v', '--verbose', action='store_true')
     args = parser.parse_args(argv)
     if args.vendor == 'fujitsu' and args.protocol not in FUJITSU_PROTOCOLS:

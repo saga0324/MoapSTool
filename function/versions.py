@@ -1,5 +1,5 @@
 from common.cli import run_cli, ArgumentParser, add_protocol_argument
-from common.io import console, save_log
+from common.io import console, logging_enabled, save_log
 from common.cli import add_usb_arguments, require_usb_ids, add_sharp_serial_arguments, sharp_serial_options
 from protocol.shtestmode.client import local_frame
 from protocol.makercmd.version import VERSION_SELECTORS, format_version_block, parse_version, version_request
@@ -120,9 +120,14 @@ def main(argv=None, *, vendor=None):
     if a.vendor == "sharp" and a.protocol not in ('G3', 'G4', 'G5'):
         p.error('Sharp protocol must be G3, G4 or G5')
     explicit_output = a.output is not None
+    keep_capture = explicit_output or logging_enabled()
     with contextlib.ExitStack() as stack:
         if not explicit_output:
-            a.output = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='moap-version-')))
+            if keep_capture:
+                a.output = Path('captures') / f'{a.vendor}-version-{time.time_ns()}'
+                a.output.mkdir(parents=True, exist_ok=False)
+            else:
+                a.output = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='moap-version-')))
         else:
             a.output.mkdir(parents=True, exist_ok=False)
         result = {"vendor": a.vendor, "complete": False,
@@ -155,7 +160,7 @@ def main(argv=None, *, vendor=None):
                     console(f"{query['command']}: " + (" | ".join(filter(None, texts)) or "No version data"))
             if error_message:
                 console(error_message, failed=True, file=sys.stderr)
-            if explicit_output:
+            if keep_capture:
                 console(f"Capture: {a.output.resolve()}", failed=code != 0,
                         file=sys.stderr if code != 0 else None)
         return code

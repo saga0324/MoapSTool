@@ -120,7 +120,8 @@ def main(argv=None, *, vendor=None):
             return 0
         if args.command == 'finish':
             from protocol.pdtf.symbian import finish_existing
-            result = finish_existing(args,args.output or ('logs/symbian-finish-'+str(time.time_ns())))
+            output = args.output or (('logs/symbian-finish-' + str(time.time_ns())) if args.savelog else None)
+            result = finish_existing(args, output)
             if not result['finalize_reply_seen']:
                 raise FormatError('PDTF exit reply was not confirmed')
             console('PDTF exit acknowledged. Wait for reboot.')
