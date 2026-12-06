@@ -183,8 +183,9 @@ def iter_cp(stream):
         yield prefix+body
 
 
-def unpack_capture(source, output, identity=None, device=None):
+def unpack_capture(source, output, identity=None, device=None, *, table=None):
     model = device_name(device)
+    cp_table = crypto.IDENTITY if table is None else table
     source, output = Path(source), Path(output)
     capture = read_metadata(source/'capture.json')
     extra_path = source/'backup-manifest.json'
@@ -206,7 +207,7 @@ def unpack_capture(source, output, identity=None, device=None):
     import io
     for index,blob in enumerate(track(iter_cp(io.BytesIO(raw)),desc='Symbian CP decrypt',total=extra.get('cp_containers',0))):
         info = crypto.cp_info(blob)
-        plain = crypto.cps_decode(blob,identity,model)
+        plain = crypto.cps_decode(blob,identity,model,table=cp_table)
         record = parse_record(plain)
         row = save_blob(output,f'records/{index:06d}.bin',plain)
         row.update(cp_sha256=digest(blob), envelope={k:info[k] for k in ('header_hex','count_hex')},
@@ -237,8 +238,9 @@ def load_backup(root, device=None, *, verify_files=True):
     return manifest
 
 
-def prepare_restore(root, output, identity=DEFAULT_ID, device=None):
+def prepare_restore(root, output, identity=DEFAULT_ID, device=None, *, table=None):
     device_name(device)
+    cp_table = crypto.IDENTITY if table is None else table
     root, output = Path(root), Path(output)
     backup = load_backup(root,device)
     if root.resolve() == output.resolve():
@@ -250,8 +252,8 @@ def prepare_restore(root, output, identity=DEFAULT_ID, device=None):
     with (output/'restore-stream.partial.bin').open('wb') as stream:
         for row in track(backup['records'],desc='Symbian CP repack',unit='record'):
             plain = checked_file(root,row)
-            blob = crypto.cps_encode(plain,identity,backup['device'],envelope=row['envelope'])
-            if crypto.cps_decode(blob,identity,backup['device']) != plain:
+            blob = crypto.cps_encode(plain,identity,backup['device'],envelope=row['envelope'],table=cp_table)
+            if crypto.cps_decode(blob,identity,backup['device'],table=cp_table) != plain:
                 raise FormatError('Symbian CP restore roundtrip mismatch')
             offset = stream.tell()
             stream.write(blob)
@@ -267,8 +269,9 @@ def prepare_restore(root, output, identity=DEFAULT_ID, device=None):
     return plan
 
 
-def validate_plan(root, device=None, *, decrypt=True):
+def validate_plan(root, device=None, *, decrypt=True, table=None):
     device_name(device)
+    cp_table = crypto.IDENTITY if table is None else table
     root = Path(root)
     plan = read_metadata(root/'restore.json')
     if plan.get('format') != 'SharpSymbianPdtfTool.restore.v1' or plan.get('protocol') != PROTOCOL or not plan.get('validated'):
@@ -286,7 +289,7 @@ def validate_plan(root, device=None, *, decrypt=True):
         if info['plain_size'] != row['plain_size']:
             raise FormatError('restore CP plaintext size mismatch')
         if decrypt:
-            plain = crypto.cps_decode(cp,plan['pdtf_id'],plan['device'])
+            plain = crypto.cps_decode(cp,plan['pdtf_id'],plan['device'],table=cp_table)
             if digest(plain) != row['plain_sha256']:
                 raise FormatError('restore plaintext hash mismatch')
             parse_record(plain)

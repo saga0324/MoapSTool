@@ -12,8 +12,9 @@ import protocol.shtestmode.entry as probe
 import protocol.shtestmode.pdtf_codec as codec
 import protocol.shtestmode.pdtp_codec as pdtp_codec
 from crypto.misty1 import FormatError
+import crypto.symbian_cp as symbian_cp
 from protocol.logging import ToolLog
-from protocol.makercmd.profiles import PROTOCOLS as FUJITSU_PROTOCOLS, G3_USB_PROTOCOLS
+from protocol.makercmd.profiles import PROTOCOLS as FUJITSU_PROTOCOLS, G2_USB_PROTOCOLS, G3_USB_PROTOCOLS
 from crypto.models import DEFAULT_ID, device_name
 from common.cli import require_usb_ids
 from common.progress import bar
@@ -43,6 +44,14 @@ def validate_protocol(args):
     if protocol not in FUJITSU_PROTOCOLS:
         raise FormatError('unsupported PDTF protocol')
     return protocol
+
+
+def uses_g2_protocol(args):
+    protocol = validate_protocol(args)
+    vendor = getattr(args, 'vendor', None)
+    if vendor == 'fujitsu':
+        return protocol in G2_USB_PROTOCOLS
+    return False
 
 
 def uses_g3_protocol(args):
@@ -138,6 +147,8 @@ class Session:
                 self.usb.negotiate(selected, mode=0xc0)
                 self.selected = selected
                 return self
+            if uses_g2_protocol(self.args):
+                return self.open_g2(config)
             if uses_g3_protocol(self.args):
                 return self.open_g3(config)
             candidates = [self.args.interface]
@@ -177,6 +188,17 @@ class Session:
         except BaseException:
             self.__exit__(None,None,None)
             raise
+
+    def open_g2(self, config):
+        if self.args.interface != 0:
+            raise FormatError('Fujitsu G1/G2 PDTF uses control interface 0')
+        selected = probe.select_transport(config, 0, normal=True, model=0)
+        self.usb.claim(selected)
+        self.usb.negotiate(selected, cleanup=True, allow_closed=True)
+        self.usb.negotiate(selected, mode=0xc0)
+        self.selected = selected
+        self.log.add('post_entry_g2_mcpc_c0', interface=0)
+        return self
 
     def open_g3(self,config):
         if self.args.interface != 0:
@@ -783,7 +805,17 @@ def upload(args,root,output=None,apply=False,*,prepared_here=False):
     validate_protocol(args)
     if uses_sharp_pdtp(args):
         return upload_sharp_pdtp(args, root, output, apply, prepared_here=prepared_here)
-    plan = validate_plan(root,args.device,decrypt=not prepared_here)
+    restore_meta_path = Path(root) / 'restore.json'
+    if restore_meta_path.is_file():
+        restore_meta = read_metadata(restore_meta_path)
+        if (restore_meta.get('format') == 'SharpSymbianPdtfTool.restore.v1'
+                and restore_meta.get('protocol') == PROTOCOL
+                and restore_meta.get('validated')
+                and restore_meta.get('device') == args.device
+                and restore_meta.get('pdtf_id') is not None):
+            codec.set_id(restore_meta['pdtf_id'], max_len=max_id_length(args))
+    table = symbian_cp.SYMBIAN_G2_IDENTITY if uses_g2_protocol(args) else symbian_cp.IDENTITY
+    plan = validate_plan(root,args.device,decrypt=not prepared_here,table=table)
     codec.set_id(plan['pdtf_id'], max_len=max_id_length(args))
     summary = {'protocol':PROTOCOL,'device':plan['device'],'bytes':plan['bytes'],
                'records':len(plan['records'])}

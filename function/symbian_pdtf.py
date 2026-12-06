@@ -21,6 +21,12 @@ def _is_sharp_pdtp(args):
     return args.vendor == 'sharp' and getattr(args, 'protocol', None) in ('G1', 'G3')
 
 
+def _cp_table(args):
+    if args.vendor == 'fujitsu' and getattr(args, 'protocol', None) in ('G1', 'G2'):
+        return crypto.SYMBIAN_G2_IDENTITY
+    return crypto.IDENTITY
+
+
 def parser_for_tool(vendor=None):
     flags = ArgumentParser(add_help=False)
     suppress = argparse.SUPPRESS
@@ -146,7 +152,10 @@ def main(argv=None, *, vendor=None):
         elif args.command == 'unpack':
             capture_protocol = read_metadata(Path(args.capture) / 'capture.json').get('protocol')
             use_g3 = capture_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args)
-            m = (g3_archive if use_g3 else archive).unpack_capture(args.capture, args.output, args.id, args.device)
+            if use_g3:
+                m = g3_archive.unpack_capture(args.capture, args.output, args.id, args.device)
+            else:
+                m = archive.unpack_capture(args.capture, args.output, args.id, args.device, table=_cp_table(args))
             summary(m)
             console('Plaintext backup saved: '+args.output)
         elif args.command == 'backup':
@@ -154,7 +163,10 @@ def main(argv=None, *, vendor=None):
             capture = Path(str(args.output)+'.capture')
             backup_capture(args,capture)
             use_g3 = _is_sharp_pdtp(args)
-            manifest = (g3_archive if use_g3 else archive).unpack_capture(capture,args.output,args.id,args.device)
+            if use_g3:
+                manifest = g3_archive.unpack_capture(capture,args.output,args.id,args.device)
+            else:
+                manifest = archive.unpack_capture(capture,args.output,args.id,args.device,table=_cp_table(args))
             summary(manifest)
             if (manifest.get('summary',{}).get('files_and_directories') == 0
                     and manifest.get('summary',{}).get('pa_int_items', 0) == 0
@@ -179,7 +191,10 @@ def main(argv=None, *, vendor=None):
         elif args.command == 'prepare-restore':
             backup_protocol = read_metadata(Path(args.backup) / 'backup.json').get('protocol')
             use_g3 = backup_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args)
-            plan = (g3_archive if use_g3 else archive).prepare_restore(args.backup, args.output, device=args.device)
+            if use_g3:
+                plan = g3_archive.prepare_restore(args.backup, args.output, device=args.device)
+            else:
+                plan = archive.prepare_restore(args.backup, args.output, device=args.device, table=_cp_table(args))
             console(f"Restore plan saved: {args.output}; {len(plan['records']):,} CPs, {plan['bytes']:,} bytes; ID: {plan['pdtf_id']}")
         elif args.command == 'restore':
             root = Path(args.source)
@@ -196,7 +211,10 @@ def main(argv=None, *, vendor=None):
                     raise FormatError('restore requires --yes')
                 destination = Path(args.output or ('logs/sharp-pdtp-restore' if is_g3_backup else 'logs/sharp-symbian-restore'))
                 plan_root = destination/'plan'
-                mod.prepare_restore(root, plan_root, device=args.device)
+                if is_g3_backup:
+                    g3_archive.prepare_restore(root, plan_root, device=args.device)
+                else:
+                    archive.prepare_restore(root, plan_root, device=args.device, table=_cp_table(args))
                 from protocol.pdtf.symbian import upload
                 result = upload(args, plan_root, destination, True, prepared_here=True)
             else:
@@ -209,8 +227,11 @@ def main(argv=None, *, vendor=None):
         else:
             model = args.device
             data = Path(args.input).read_bytes()
-            cp_mod = g3_crypto if _is_sharp_pdtp(args) else crypto
-            out = cp_mod.cps_decode(data,args.id,model) if args.command == 'cpsdecode' else cp_mod.cps_encode(data,args.id,model)
+            if _is_sharp_pdtp(args):
+                out = g3_crypto.cps_decode(data,args.id,model) if args.command == 'cpsdecode' else g3_crypto.cps_encode(data,args.id,model)
+            else:
+                table = _cp_table(args)
+                out = crypto.cps_decode(data,args.id,model,table=table) if args.command == 'cpsdecode' else crypto.cps_encode(data,args.id,model,table=table)
             path = Path(args.output);path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(out)
             console(f'Saved {len(out):,} bytes: {path}')
         return 0
