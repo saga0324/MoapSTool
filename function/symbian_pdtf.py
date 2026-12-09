@@ -12,13 +12,19 @@ import time
 from crypto.misty1 import FormatError
 from crypto.models import DEFAULT_ID, device_name
 import function.sharp_g3_archive as g3_archive
+import function.sony_g2_archive as sony_g2_archive
 import function.symbian_archive as archive
 import crypto.sharp_g3_cp as g3_crypto
+import crypto.sony_g2_cp as sony_g2_crypto
 import crypto.symbian_cp as crypto
 
 
 def _is_sharp_pdtp(args):
     return args.vendor == 'sharp' and getattr(args, 'protocol', None) in ('G1', 'G3')
+
+
+def _is_sony_g2(args):
+    return args.vendor == 'sony' and getattr(args, 'protocol', None) == 'G2'
 
 
 def _cp_table(args):
@@ -39,6 +45,9 @@ def parser_for_tool(vendor=None):
     elif vendor == 'sharp':
         flags.add_argument('--protocol', choices=('G1', 'G3', 'G4', 'G5'), type=str.upper,
                            default=suppress, help='Sharp platform (G1/G3/G4/G5)')
+    elif vendor == 'sony':
+        flags.add_argument('--protocol', choices=('G2',), type=str.upper,
+                           default=suppress, help='Sony Ericsson platform (G2)')
     else:
         add_protocol_argument(flags, None, default=suppress,
                               help='Platform protocol (G1/G2/G3/G4/G5)')
@@ -50,7 +59,7 @@ def parser_for_tool(vendor=None):
     flags.add_argument('--in-pdtf',action='store_true',default=suppress,help='Handset is already in PDTF; skip entry from normal mode')
     flags.add_argument('-v','--verbose',action='store_true',default=suppress)
     flags.add_argument('-savelog','--savelog',action='store_true',default=suppress)
-    parser = ArgumentParser(description='Sharp / Fujitsu Symbian PDTF: plaintext backup, CP encoding/decoding and restore.',parents=[flags])
+    parser = ArgumentParser(description='Sharp / Fujitsu / Sony Symbian PDTF: plaintext backup, CP encoding/decoding and restore.',parents=[flags])
     parser._defaults.update(device=None,vid=None,pid=None,interface=0,
                             timeout=3000,response_timeout=60,transfer_timeout=7200,entry_wait=90,
                             in_pdtf=False,verbose=False,savelog=False,
@@ -110,6 +119,8 @@ def main(argv=None, *, vendor=None):
             parser.error('Fujitsu PDTF requires --protocol G1|G2|G3|G4|G5')
         if args.vendor == 'sharp' and args.protocol is None:
             parser.error('Sharp PDTF requires --protocol G1|G3|G4|G5')
+        if args.vendor == 'sony' and args.protocol is None:
+            parser.error('Sony PDTF requires --protocol G2')
     if not 1 <= args.timeout <= 60000 or args.response_timeout <= 0 or args.transfer_timeout <= 0 or not 10 <= args.entry_wait <= 300:
         parser.error('Timeout parameters are out of range')
     if args.command == 'reset' and (not math.isfinite(args.reboot_timeout) or not 1 <= args.reboot_timeout <= 600
@@ -117,10 +128,11 @@ def main(argv=None, *, vendor=None):
         parser.error('reset timeouts must be finite; --reboot-timeout must be in 1..600 seconds')
     if args.command == 'backup' and getattr(args, 'selector_file', None) and (getattr(args, 'select', None) or getattr(args, 'select_list', None)):
         parser.error('--selector-file cannot be combined with --select or --select-list')
-    if (args.command == 'backup' and _is_sharp_pdtp(args)
+    if (args.command == 'backup' and (_is_sharp_pdtp(args) or _is_sony_g2(args))
             and (getattr(args, 'select', None) or getattr(args, 'select_list', None)
                  or getattr(args, 'selector_file', None))):
-        parser.error(f'Sharp {args.protocol} PDTP transfers the full handset manifest automatically; '
+        label = f'Sony {args.protocol} PDTF' if _is_sony_g2(args) else f'Sharp {args.protocol} PDTP'
+        parser.error(f'{label} transfers the full handset manifest automatically; '
                      '--select/--select-list/--selector-file are not supported')
     if args.command not in OFFLINE_PDTF:
         require_usb_ids(args, parser)
@@ -151,8 +163,11 @@ def main(argv=None, *, vendor=None):
             console('Session: '+result['output'])
         elif args.command == 'unpack':
             capture_protocol = read_metadata(Path(args.capture) / 'capture.json').get('protocol')
+            use_sony = capture_protocol == sony_g2_archive.PROTOCOL or _is_sony_g2(args)
             use_g3 = capture_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args)
-            if use_g3:
+            if use_sony:
+                m = sony_g2_archive.unpack_capture(args.capture, args.output, args.id, args.device)
+            elif use_g3:
                 m = g3_archive.unpack_capture(args.capture, args.output, args.id, args.device)
             else:
                 m = archive.unpack_capture(args.capture, args.output, args.id, args.device, table=_cp_table(args))
@@ -162,8 +177,9 @@ def main(argv=None, *, vendor=None):
             from protocol.pdtf.symbian import backup_capture
             capture = Path(str(args.output)+'.capture')
             backup_capture(args,capture)
-            use_g3 = _is_sharp_pdtp(args)
-            if use_g3:
+            if _is_sony_g2(args):
+                manifest = sony_g2_archive.unpack_capture(capture,args.output,args.id,args.device)
+            elif _is_sharp_pdtp(args):
                 manifest = g3_archive.unpack_capture(capture,args.output,args.id,args.device)
             else:
                 manifest = archive.unpack_capture(capture,args.output,args.id,args.device,table=_cp_table(args))
@@ -175,23 +191,39 @@ def main(argv=None, *, vendor=None):
             console('Plaintext backup saved: '+args.output)
         elif args.command == 'inspect':
             backup_protocol = read_metadata(Path(args.backup) / 'backup.json').get('protocol')
-            use_g3 = backup_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args)
-            summary((g3_archive if use_g3 else archive).load_backup(args.backup, args.device))
+            if backup_protocol == sony_g2_archive.PROTOCOL or _is_sony_g2(args):
+                summary(sony_g2_archive.load_backup(args.backup, args.device))
+            elif backup_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args):
+                summary(g3_archive.load_backup(args.backup, args.device))
+            else:
+                summary(archive.load_backup(args.backup, args.device))
             console('Backup validation passed')
         elif args.command == 'build':
             backup_protocol = read_metadata(Path(args.backup) / 'backup.json').get('protocol')
-            use_g3 = backup_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args)
-            if use_g3:
+            if backup_protocol == sony_g2_archive.PROTOCOL or _is_sony_g2(args):
+                m = sony_g2_archive.build_backup(args.backup, args.output, args.device)
+            elif backup_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args):
                 m = g3_archive.build_backup(args.backup, args.output, args.device)
             else:
                 from function.symbian_rebuild import build_backup
                 m = build_backup(args.backup, args.output, args.device)
             summary(m)
-            console(f"Rebuilt backup saved: {args.output}; {len(m['changes']):,} files changed")
+            changes = m['changes']
+            if changes and all(isinstance(c, dict) and 'action' in c for c in changes):
+                added = sum(1 for c in changes if c['action'] == 'added')
+                modified = sum(1 for c in changes if c['action'] == 'modified')
+                deleted = sum(1 for c in changes if c['action'] == 'deleted')
+                console(
+                    f"Rebuilt backup saved: {args.output}; "
+                    f"{len(changes):,} changes ({added:,} added, {modified:,} modified, {deleted:,} deleted)"
+                )
+            else:
+                console(f"Rebuilt backup saved: {args.output}; {len(changes):,} files changed")
         elif args.command == 'prepare-restore':
             backup_protocol = read_metadata(Path(args.backup) / 'backup.json').get('protocol')
-            use_g3 = backup_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args)
-            if use_g3:
+            if backup_protocol == sony_g2_archive.PROTOCOL or _is_sony_g2(args):
+                plan = sony_g2_archive.prepare_restore(args.backup, args.output, device=args.device)
+            elif backup_protocol == g3_archive.PROTOCOL or _is_sharp_pdtp(args):
                 plan = g3_archive.prepare_restore(args.backup, args.output, device=args.device)
             else:
                 plan = archive.prepare_restore(args.backup, args.output, device=args.device, table=_cp_table(args))
@@ -200,18 +232,23 @@ def main(argv=None, *, vendor=None):
             root = Path(args.source)
             if metadata_exists(root/'backup.json'):
                 backup_protocol = read_metadata(root / 'backup.json').get('protocol')
+                is_sony_backup = backup_protocol == sony_g2_archive.PROTOCOL
                 is_g3_backup = backup_protocol == g3_archive.PROTOCOL
-                if is_g3_backup != _is_sharp_pdtp(args):
+                if is_sony_backup != _is_sony_g2(args) or is_g3_backup != _is_sharp_pdtp(args):
                     raise FormatError(
-                        f'Backup protocol ({backup_protocol}) does not match selected protocol ({args.protocol})'
+                        f'Backup protocol ({backup_protocol}) does not match selected protocol ({args.vendor} {args.protocol})'
                     )
-                mod = g3_archive if is_g3_backup else archive
+                mod = sony_g2_archive if is_sony_backup else (g3_archive if is_g3_backup else archive)
                 m = mod.load_backup(root, args.device)
                 if not args.apply:
                     raise FormatError('restore requires --yes')
-                destination = Path(args.output or ('logs/sharp-pdtp-restore' if is_g3_backup else 'logs/sharp-symbian-restore'))
+                default_log = ('logs/sony-g2-restore' if is_sony_backup
+                               else ('logs/sharp-pdtp-restore' if is_g3_backup else 'logs/sharp-symbian-restore'))
+                destination = Path(args.output or default_log)
                 plan_root = destination/'plan'
-                if is_g3_backup:
+                if is_sony_backup:
+                    sony_g2_archive.prepare_restore(root, plan_root, device=args.device)
+                elif is_g3_backup:
                     g3_archive.prepare_restore(root, plan_root, device=args.device)
                 else:
                     archive.prepare_restore(root, plan_root, device=args.device, table=_cp_table(args))
@@ -227,7 +264,9 @@ def main(argv=None, *, vendor=None):
         else:
             model = args.device
             data = Path(args.input).read_bytes()
-            if _is_sharp_pdtp(args):
+            if _is_sony_g2(args) or args.vendor == 'sony':
+                out = sony_g2_crypto.cps_decode(data,args.id,model) if args.command == 'cpsdecode' else sony_g2_crypto.cps_encode(data,args.id,model)
+            elif _is_sharp_pdtp(args):
                 out = g3_crypto.cps_decode(data,args.id,model) if args.command == 'cpsdecode' else g3_crypto.cps_encode(data,args.id,model)
             else:
                 table = _cp_table(args)

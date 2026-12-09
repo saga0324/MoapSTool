@@ -17,6 +17,11 @@ from .codec import mask_packet, unmask_packet, FrameReader
 from .files import MakerFiles
 from .profiles import PROTOCOLS, G2_USB_PROTOCOLS, G3_USB_PROTOCOLS
 from .version import format_version_block, parse_version, version_request
+from .sony_version import (
+    build_maker_version_request,
+    format_maker_version,
+    parse_maker_version_reply,
+)
 
 import usb.core
 import usb.util
@@ -64,14 +69,21 @@ def usb_error_text(exc: BaseException) -> str:
 
 
 class MakerCmdClient(MakerFiles):
+    SONY_MAKER_VERSION_REQUEST = build_maker_version_request()
+
     def __init__(self, vid: int, pid: int, timeout: float,
                  maker_wait: float, verbose: bool = False, *,
-                 protocol: str, port: int = 0) -> None:
+                 protocol: str, port: int = 0, vendor: str = "fujitsu") -> None:
         if not isinstance(protocol, str) or protocol.upper() not in PROTOCOLS:
             raise FSAccessError("protocol must be G1, G2, G3, G4 or G5")
+        if vendor not in ("fujitsu", "sony"):
+            raise FSAccessError("vendor must be fujitsu or sony")
+        if vendor == "sony" and protocol.upper() != "G2":
+            raise FSAccessError("Sony MakerCmd only supports protocol G2")
         if any(not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xffff
                for value in (vid, pid)):
             raise FSAccessError("VID and PID must be integers in 0..0xFFFF")
+        self.vendor = vendor
         self.protocol = protocol.upper()
         self.vid = vid
         self.pid = pid
@@ -289,7 +301,8 @@ class MakerCmdClient(MakerFiles):
         self._mode_control(0x62, 0, b"\x02\xc0", {0, 0xc0}, "set-link")
         self._mode_control(0x60, 0xc0, b"", {0xc0}, "activate-C0")
         selector = 1 if self._uses_mcpc_maker_entry() else 0x81
-        console(f"Requesting Fujitsu Maker mode ({self.protocol})...", file=sys.stderr, flush=True)
+        brand = "Sony" if self.vendor == "sony" else "Fujitsu"
+        console(f"Requesting {brand} Maker mode ({self.protocol})...", file=sys.stderr, flush=True)
         self.log(f"Sending Maker entry command C1 01 {selector:02X}")
         self._write_raw(mask_packet(REQUEST_MAGIC + b"\x00\x03\xc1\x01" + bytes([selector])))
         self._wait_reenumeration()
@@ -382,6 +395,20 @@ class MakerCmdClient(MakerFiles):
         self.reader.clear()
 
     def _verify_maker_ready(self):
+        if self.vendor == "sony":
+            response = self.request(
+                self.SONY_MAKER_VERSION_REQUEST,
+                timeout_ms=min(self.timeout_ms, 3000),
+                require_handset_reply=True,
+            )
+            parsed = parse_maker_version_reply(response)
+            self.maker_entered = True
+            summary = format_maker_version(parsed)
+            if summary:
+                console(f"Sony Maker version: {summary}")
+            else:
+                console("Sony Maker version query F0 60/70 succeeded")
+            return parsed
         response = self.request(
             version_request(0), timeout_ms=min(self.timeout_ms, 3000), require_handset_reply=True
         )
@@ -409,8 +436,8 @@ class MakerCmdClient(MakerFiles):
                 progress.update(step)
 
     def _mcpc_handoff_probe(self) -> None:
-        payload = version_request(0)
-        self._write_raw(mask_packet(REQUEST_MAGIC + b"\x00\x03" + payload))
+        payload = self.SONY_MAKER_VERSION_REQUEST if self.vendor == "sony" else version_request(0)
+        self._write_raw(mask_packet(REQUEST_MAGIC + len(payload).to_bytes(2, "big") + payload))
         try:
             raw = self._read_frame(timeout_ms=500)
         except ResponseTimeout:

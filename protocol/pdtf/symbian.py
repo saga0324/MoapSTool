@@ -11,6 +11,7 @@ import time
 import protocol.shtestmode.entry as probe
 import protocol.shtestmode.pdtf_codec as codec
 import protocol.shtestmode.pdtp_codec as pdtp_codec
+import protocol.shtestmode.sony_pdtf_codec as sony_codec
 from crypto.misty1 import FormatError
 import crypto.symbian_cp as symbian_cp
 from protocol.logging import ToolLog
@@ -20,6 +21,7 @@ from common.cli import require_usb_ids
 from common.progress import bar
 from function.symbian_archive import PROTOCOL, validate_plan
 import function.sharp_g3_archive as sharp_g3_archive
+import function.sony_g2_archive as sony_g2_archive
 
 REBOOT_SETTLE_SECONDS = 60
 SHARP_G3_REBOOT_SETTLE_SECONDS = 30
@@ -41,6 +43,10 @@ def validate_protocol(args):
         if protocol not in ('G1', 'G3', 'G4', 'G5'):
             raise FormatError('Sharp PDTF supports --protocol G1|G3|G4|G5')
         return protocol
+    if vendor == 'sony':
+        if protocol != 'G2':
+            raise FormatError('Sony PDTF requires --protocol G2')
+        return protocol
     if protocol not in FUJITSU_PROTOCOLS:
         raise FormatError('unsupported PDTF protocol')
     return protocol
@@ -51,6 +57,8 @@ def uses_g2_protocol(args):
     vendor = getattr(args, 'vendor', None)
     if vendor == 'fujitsu':
         return protocol in G2_USB_PROTOCOLS
+    if vendor == 'sony':
+        return protocol == 'G2'
     return False
 
 
@@ -62,6 +70,10 @@ def uses_g3_protocol(args):
     if vendor is None:
         return protocol == 'G3'
     return False
+
+
+def uses_sony_g2(args):
+    return getattr(args, 'vendor', None) == 'sony' and validate_protocol(args) == 'G2'
 
 
 def uses_sharp_pdtp(args):
@@ -191,7 +203,8 @@ class Session:
 
     def open_g2(self, config):
         if self.args.interface != 0:
-            raise FormatError('Fujitsu G1/G2 PDTF uses control interface 0')
+            brand = 'Sony G2' if uses_sony_g2(self.args) else 'Fujitsu G1/G2'
+            raise FormatError(f'{brand} PDTF uses control interface 0')
         selected = probe.select_transport(config, 0, normal=True, model=0)
         self.usb.claim(selected)
         self.usb.negotiate(selected, cleanup=True, allow_closed=True)
@@ -299,10 +312,26 @@ class Session:
     def finish(self):
         result = dict(request_attempted=True,request_written=False,finalize_reply_seen=False)
         try:
-            self.send(codec.mode_change_zero())
-            result['request_written'] = True
-            self.wait('mode-change-zero')
-            result['finalize_reply_seen'] = True
+            if uses_sony_g2(self.args):
+                self.send(sony_codec.mode_control(0))
+                result['request_written'] = True
+                try:
+                    reply = _wait_sony_g2(self, self.log, {'mode-control-reply', 'mode-change-zero'},
+                                          min(self.args.response_timeout, 15.0),
+                                          ignore_mode_zero=False)
+                    if reply['kind'] == 'mode-control-reply' and reply.get('status', 0) != 0:
+                        raise FormatError(f"Sony G2 PDTF mode_control(0) rejected: status=0x{reply['status']:02X}")
+                    result['finalize_reply_seen'] = True
+                except TimeoutError:
+                    self.send(sony_codec.mode_change_zero())
+                    _wait_sony_g2(self, self.log, {'mode-change-zero'}, min(self.args.response_timeout, 15.0),
+                                  ignore_mode_zero=False)
+                    result['finalize_reply_seen'] = True
+            else:
+                self.send(codec.mode_change_zero())
+                result['request_written'] = True
+                self.wait('mode-change-zero')
+                result['finalize_reply_seen'] = True
         except Exception as exc:
             result['error'] = repr(exc)
         self.log.add('session_finish',**result)
@@ -313,6 +342,7 @@ def enter(args,root,direction):
     g3 = uses_g3_protocol(args)
     sharp_pdtp = uses_sharp_pdtp(args)
     sharp_g4 = uses_sharp_g4(args)
+    sony_g2 = uses_sony_g2(args)
     if args.in_pdtf:
         return
     console('Requesting PDTF mode...', file=sys.stderr, flush=True)
@@ -322,6 +352,10 @@ def enter(args,root,direction):
                '--listen-seconds',str(args.entry_wait), '--request',direction,
                '--output',str(destination)]
     if sharp_pdtp or sharp_g4:
+        command.extend(['--preflight-at', '--require-preparation', '--switch-selector', '0x81'])
+        if direction == 'export':
+            command.append('--preflight-status')
+    elif sony_g2:
         command.extend(['--preflight-at', '--require-preparation', '--switch-selector', '0x81'])
         if direction == 'export':
             command.append('--preflight-status')
@@ -444,6 +478,8 @@ def reset_device(args,output=None,apply=False):
     validate_protocol(args)
     if uses_sharp_pdtp(args):
         raise FormatError('Sharp G1/G3 PDTP reset is not implemented yet')
+    if uses_sony_g2(args):
+        return reset_device_sony_g2(args, output, apply=apply)
     identity = getattr(args,'id',DEFAULT_ID)
     codec.set_id(identity, max_len=max_id_length(args))
     reboot_timeout = getattr(args,'reboot_timeout',120)
@@ -661,6 +697,268 @@ def backup_capture_sharp_g3(args, root, identity):
         write_metadata(root / 'capture.json', result)
 
 
+def _wait_sony_g2(session, log, expected_kinds, seconds, *, ignore_mode_zero=True):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        payload = session.next(max(0.001, deadline - time.monotonic()))
+        row = sony_codec.decode_device(payload)
+        if row['kind'] in expected_kinds:
+            return row
+        if ignore_mode_zero and row['kind'] == 'mode-change-zero':
+            log.add('other_reply', kind=row['kind'], mode_raw=row['mode_raw'], payload_hex=row['payload_hex'])
+            continue
+        log.add('other_reply', **{k: v for k, v in row.items() if k != 'data'})
+    raise TimeoutError('Sony G2 PDTF expected reply not received')
+
+
+def _sony_g2_request(session, log, wire, expected_kind, seconds, *, allow_statuses=(0,)):
+    session.send(wire)
+    row = _wait_sony_g2(session, log, {expected_kind}, seconds)
+    if allow_statuses is not None and row['status'] not in allow_statuses:
+        raise FormatError(
+            f"Sony G2 PDTF {expected_kind} failed with status=0x{row['status']:02X}"
+        )
+    return row
+
+
+def _sony_g2_poll_reset(session, log, deadline, response_timeout):
+    while time.monotonic() < deadline:
+        remaining = max(0.001, deadline - time.monotonic())
+        reply = _sony_g2_request(
+            session, log, sony_codec.poll_reset(), 'poll-reset-reply',
+            min(response_timeout, remaining), allow_statuses=None,
+        )
+        if reply['status'] == 0:
+            return reply
+        if reply['status'] == 0xFF:
+            time.sleep(min(1.0, max(0.05, deadline - time.monotonic())))
+            continue
+        raise FormatError(f"Sony G2 PDTF reset failed: status=0x{reply['status']:02X}")
+    raise TimeoutError('Sony G2 PDTF reset polling timed out')
+
+
+def reset_device_sony_g2(args, output=None, apply=False):
+    model = device_name(getattr(args, 'device', None))
+    require_usb_ids(args)
+    if not apply:
+        raise FormatError('reset requires --yes; user data will be erased')
+    identity = getattr(args, 'id', DEFAULT_ID)
+    sony_codec.validate_identity(identity)
+    reboot_timeout = getattr(args, 'reboot_timeout', 120)
+    if not math.isfinite(reboot_timeout) or not 1 <= reboot_timeout <= 600:
+        raise FormatError('reset reboot timeout must be in 1..600 seconds')
+    if (not 1 <= args.timeout <= 60000 or not math.isfinite(args.response_timeout)
+            or args.response_timeout <= 0 or not math.isfinite(args.transfer_timeout)
+            or args.transfer_timeout <= 0 or not math.isfinite(args.entry_wait)
+            or not 10 <= args.entry_wait <= 300):
+        raise FormatError('reset timeout parameters are out of range')
+    normal_pid = getattr(args, 'normal_pid', None)
+    if normal_pid is not None and (type(normal_pid) is not int or not 0 <= normal_pid <= 65535):
+        raise FormatError('normal PID must be in 0..65535')
+    args.reboot_timeout = reboot_timeout
+    root = Path(output or ('logs/sony-g2-reset-' + str(time.time_ns())))
+    root.mkdir(parents=True, exist_ok=False)
+    log = Log(root, save_log=args.savelog, verbose=args.verbose)
+    result = dict(
+        protocol=sony_g2_archive.PROTOCOL, device=model, operation='reset',
+        output=str(root.resolve()), identity=identity, vid=args.vid,
+        pdtf_pid=args.pid, normal_pid=args.pid if normal_pid is None else normal_pid,
+        reset_attempted=False, reset_written=False, reset_acknowledged=False,
+        finalize_attempted=False, complete=False, reboot_confirmed=False,
+        usb_disappearance_seen=False, usb_address_changed=False,
+        usb_reappearance_seen=False, post_reboot_usb_verified=False,
+        put_performed=False,
+    )
+
+    def checkpoint():
+        write_report(root / 'result.log', result)
+
+    checkpoint()
+    try:
+        console('Sony G2 PDTF reset will erase user data.', file=sys.stderr, flush=True)
+        enter(args, root, 'reset')
+        before = reset_usb_snapshot(args, args.pid)
+        if before is None:
+            raise FormatError('PDTF handset not found')
+        if result['normal_pid'] != args.pid and reset_usb_snapshot(args, result['normal_pid']) is not None:
+            raise FormatError('normal PID already present before reset')
+        with Session(args, log) as session:
+            try:
+                _wait_sony_g2(session, log, {'mode-change-zero'}, 3.0, ignore_mode_zero=False)
+            except TimeoutError:
+                pass
+            console('Polling Sony G2 PDTF reset completion...', file=sys.stderr, flush=True)
+            result['reset_attempted'] = True
+            result['reset_written'] = True
+            checkpoint()
+            _sony_g2_poll_reset(session, log, time.monotonic() + args.transfer_timeout, args.response_timeout)
+            result['reset_acknowledged'] = True
+            checkpoint()
+            result['finalize_attempted'] = True
+            checkpoint()
+            result['exit'] = session.finish()
+            checkpoint()
+        if not result['exit'].get('request_attempted'):
+            raise FormatError('reset acknowledged, but exit was not attempted')
+        wait_reset_reboot(args, before, result, checkpoint)
+        result['complete'] = True
+        return result
+    except BaseException as exc:
+        result['error'] = repr(exc)
+        raise
+    finally:
+        checkpoint()
+
+
+def backup_capture_sony_g2(args, root, identity):
+    if getattr(args, 'select', None) or getattr(args, 'select_list', None) or getattr(args, 'selector_file', None):
+        raise FormatError('Sony G2 PDTF transfers the full handset manifest automatically; '
+                          '--select/--select-list/--selector-file are not supported')
+    device_name(getattr(args, 'device', None))
+    require_usb_ids(args)
+    sony_codec.validate_identity(identity)
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    invalidate_metadata(root / 'capture.json')
+    log = Log(root, save_log=args.savelog, verbose=args.verbose, capture=True)
+    result = {
+        'format': sony_g2_archive.CAPTURE_FORMAT,
+        'protocol': sony_g2_archive.PROTOCOL,
+        'pdtf_protocol': 'G2',
+        'device': args.device,
+        'identity': identity,
+        'get_complete': False,
+    }
+    digest_h = hashlib.sha256()
+    size = frames = containers = 0
+    try:
+        enter(args, root, 'export')
+        with Session(args, log) as session, bar(desc='Sony G2 PDTF backup', unit='B', unit_scale=True) as progress:
+            try:
+                _wait_sony_g2(session, log, {'mode-change-zero'}, 3.0, ignore_mode_zero=False)
+            except TimeoutError:
+                pass
+            _sony_g2_request(session, log, sony_codec.set_id(identity), 'set-id-reply', args.response_timeout)
+            _sony_g2_request(session, log, sony_codec.scan_request(), 'scan-reply',
+                             max(args.response_timeout, 120.0))
+            time_reply = _sony_g2_request(session, log, sony_codec.get_time(), 'get-time-reply',
+                                          args.response_timeout)
+            if 'raw_time' in time_reply:
+                result['handset_time'] = {
+                    'year': time_reply['year'], 'month': time_reply['month'], 'day': time_reply['day'],
+                    'hour': time_reply['hour'], 'minute': time_reply['minute'], 'second': time_reply['second'],
+                }
+
+            end = time.monotonic() + args.transfer_timeout
+            first = True
+            with (root / 'backup-stream.partial.bin').open('wb') as stream:
+                while time.monotonic() < end and not result['get_complete']:
+                    session.send(sony_codec.get_first() if first else sony_codec.get_next())
+                    first = False
+                    row = _wait_sony_g2(session, log, {'get-data', 'get-end'},
+                                        min(args.response_timeout, max(0.001, end - time.monotonic())))
+                    if row['kind'] == 'get-end':
+                        if row['status'] != 0:
+                            raise FormatError(f"Sony G2 PDTF get-end error: status=0x{row['status']:02X}")
+                        result['get_complete'] = True
+                        break
+                    if row['status'] != 0:
+                        raise FormatError(f"Sony G2 PDTF get-data error: status=0x{row['status']:02X}")
+                    data = row['data']
+                    if data:
+                        frames += 1
+                        stream.write(data)
+                        stream.flush()
+                        digest_h.update(data)
+                        size += len(data)
+                        progress.update(len(data))
+                    if row['last_fragment']:
+                        containers += 1
+            if not result['get_complete']:
+                raise TimeoutError('Sony G2 PDTF Get total deadline exceeded')
+            (root / 'backup-stream.partial.bin').replace(root / 'backup-stream.bin')
+            result.update(
+                stream_file='backup-stream.bin',
+                bytes=size,
+                frames=frames,
+                containers=containers,
+                sha256=digest_h.hexdigest(),
+            )
+            finish_transfer(session, result)
+        return result
+    except BaseException as exc:
+        result['error'] = repr(exc)
+        raise
+    finally:
+        write_metadata(root / 'capture.json', result)
+
+
+def upload_sony_g2(args, root, output=None, apply=False, *, prepared_here=False):
+    device_name(getattr(args, 'device', None))
+    require_usb_ids(args)
+    plan = sony_g2_archive.validate_plan(root, args.device, decrypt=not prepared_here)
+    sony_codec.validate_identity(plan['pdtf_id'])
+    if not apply:
+        raise FormatError('restore requires --yes')
+    destination = Path(output or ('logs/sony-g2-restore-' + str(time.time_ns())))
+    destination.mkdir(parents=True, exist_ok=True)
+    log = Log(destination, save_log=args.savelog, verbose=args.verbose)
+    result = {
+        'protocol': sony_g2_archive.PROTOCOL,
+        'pdtf_protocol': 'G2',
+        'device': plan['device'],
+        'identity': plan['pdtf_id'],
+        'bytes': plan['bytes'],
+        'records': len(plan['records']),
+        'put_complete': False,
+    }
+    try:
+        enter(args, destination, 'import')
+        with Session(args, log) as session, bar(total=plan['bytes'], desc='Sony G2 PDTF restore', unit='B', unit_scale=True) as progress:
+            try:
+                _wait_sony_g2(session, log, {'mode-change-zero'}, 3.0, ignore_mode_zero=False)
+            except TimeoutError:
+                pass
+            _sony_g2_poll_reset(session, log, time.monotonic() + args.transfer_timeout, args.response_timeout)
+            _sony_g2_request(session, log, sony_codec.mode_control(1), 'mode-control-reply', args.response_timeout)
+            _sony_g2_request(session, log, sony_codec.set_id(plan['pdtf_id']), 'set-id-reply', args.response_timeout)
+            total_kb = (plan['bytes'] + 1023) // 1024
+            _sony_g2_request(session, log, sony_codec.set_total_size_kb(total_kb),
+                             'set-total-size-reply', args.response_timeout)
+
+            raw_stream = (Path(root) / plan['stream_file']).read_bytes()
+            frames = 0
+            deadline = time.monotonic() + args.transfer_timeout
+            for row in plan['records']:
+                cp_blob = raw_stream[row['offset']:row['offset'] + row['size']]
+                for wire, more, chunk_len in sony_codec.iter_put_cp_frames(cp_blob):
+                    if time.monotonic() > deadline:
+                        raise TimeoutError('Sony G2 PDTF Put total deadline exceeded')
+                    remaining = max(0.001, deadline - time.monotonic())
+                    wait_sec = min(remaining, max(args.response_timeout, 120.0) if not more else args.response_timeout)
+                    _sony_g2_request(session, log, wire, 'put-reply', wait_sec)
+                    frames += 1
+                    progress.update(chunk_len)
+
+            _sony_g2_request(session, log, sony_codec.set_time(), 'set-time-reply', args.response_timeout)
+            _sony_g2_request(session, log, sony_codec.finalize_restore(0), 'finalize-restore-reply',
+                             args.response_timeout)
+            _sony_g2_request(session, log, sony_codec.restore_status_request(), 'restore-status-reply',
+                             args.response_timeout)
+            result.update(
+                put_complete=True,
+                confirmed_bytes=plan['bytes'],
+                confirmed_frames=frames,
+            )
+            finish_transfer(session, result)
+        return result
+    except BaseException as exc:
+        result['error'] = repr(exc)
+        raise
+    finally:
+        write_report(destination / 'result.log', result)
+
+
 def backup_capture(args,root,identity=None):
     device_name(getattr(args, 'device', None))
     require_usb_ids(args)
@@ -670,6 +968,8 @@ def backup_capture(args,root,identity=None):
         identity = DEFAULT_ID if arg_id is None else arg_id
     if uses_sharp_pdtp(args):
         return backup_capture_sharp_g3(args, root, identity)
+    if uses_sony_g2(args):
+        return backup_capture_sony_g2(args, root, identity)
     codec.set_id(identity, max_len=max_id_length(args))
     selector, selector_is_file, selection_label = resolve_backup_selector(args)
     root = Path(root)
@@ -805,6 +1105,8 @@ def upload(args,root,output=None,apply=False,*,prepared_here=False):
     validate_protocol(args)
     if uses_sharp_pdtp(args):
         return upload_sharp_pdtp(args, root, output, apply, prepared_here=prepared_here)
+    if uses_sony_g2(args):
+        return upload_sony_g2(args, root, output, apply, prepared_here=prepared_here)
     restore_meta_path = Path(root) / 'restore.json'
     if restore_meta_path.is_file():
         restore_meta = read_metadata(restore_meta_path)

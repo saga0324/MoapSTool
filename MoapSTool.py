@@ -11,24 +11,31 @@ from common.cli import run_cli, OFFLINE_PDTF, device_arguments, sharp_protocol_a
 ROUTES = {
     ("sharp", "pdtf"): "function.symbian_pdtf",
     ("fujitsu", "pdtf"): "function.symbian_pdtf",
+    ("sony", "pdtf"): "function.symbian_pdtf",
     ("sharp", "maker"): "function.sharp_maker",
     ("sharp", "fjmaker"): "function.sharp_fjmaker",
     ("sharp", "shedl"): "function.sharp_shedl",
     ("fujitsu", "maker"): "function.fujitsu_maker",
+    ("sony", "maker"): "function.sony_maker",
     ("sharp", "prdflag"): "function.sharp_commands",
     ("sharp", "dbgflg"): "function.sharp_commands",
     ("sharp", "filemgrkey"): "function.sharp_commands",
     ("fujitsu", "dbgflg"): "function.fujitsu_dbgflg",
     ("sharp", "finish"): "function.finish",
     ("fujitsu", "finish"): "function.finish",
+    ("sony", "finish"): "function.finish",
     ("sharp", "fs"): "function.sharp_commands",
     ("fujitsu", "fs"): "function.fujitsu_files",
+    ("sony", "fs"): "function.sony_files",
     ("sharp", "nv"): "function.nv",
     ("fujitsu", "nv"): "function.nv",
+    ("sony", "nv"): "function.nv",
     ("sharp", "version"): "function.versions",
     ("fujitsu", "version"): "function.versions",
+    ("sony", "version"): "function.versions",
     ("sharp", "raw"): "function.raw",
     ("fujitsu", "raw"): "function.raw",
+    ("sony", "raw"): "function.raw",
 }
 
 
@@ -47,7 +54,7 @@ def main(argv=None):
     if not args or args[0] in ("-h", "--help"):
         print("usage: MoapSTool.py <vendor> <tool> [options]")
         print()
-        for vendor in ("sharp", "fujitsu"):
+        for vendor in ("sharp", "fujitsu", "sony"):
             names = ", ".join(sorted(tool for brand, tool in ROUTES if brand == vendor))
             print(f"  {vendor}: {names}")
         print()
@@ -57,7 +64,7 @@ def main(argv=None):
     key = tuple(args[:2])
     if key not in ROUTES:
         command = " ".join(key)
-        if len(key) == 1 and command in ("sharp", "fujitsu"):
+        if len(key) == 1 and command in ("sharp", "fujitsu", "sony"):
             message = f"missing tool for {command}"
         else:
             message = f"unknown command: {command}"

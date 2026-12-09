@@ -50,9 +50,9 @@ def usb_io(args, vendor, log, stack):
 
     if args.ep_out is not None:
         ep_out, ep_in = args.ep_out, args.ep_in
-    elif vendor == 'fujitsu':
+    elif vendor in ('fujitsu', 'sony'):
         client = fujitsu.MakerCmdClient(args.vid, args.pid, args.timeout, maker_wait=1,
-                                         protocol=args.protocol, port=args.port)
+                                         protocol=args.protocol, port=args.port, vendor=vendor)
         client.connect(negotiate=False, device=transport.dev)
         ep_out, ep_in = client.ep_out, client.ep_in
     elif args.protocol in ('G1', 'G3', 'G4'):
@@ -127,6 +127,10 @@ def main(argv=None, *, vendor):
     if vendor == 'sharp':
         add_protocol_argument(parser, vendor, required=True)
         add_sharp_serial_arguments(parser)
+    elif vendor == 'sony':
+        add_protocol_argument(parser, vendor, required=True)
+        parser.add_argument('--port', type=int, choices=(0,), default=0,
+                            help='logical Maker port (default 0)')
     else:
         add_protocol_argument(parser, vendor, required=True)
         parser.add_argument('--port', type=int, choices=(0, 1, 2), default=0,
@@ -155,9 +159,9 @@ def main(argv=None, *, vendor):
             parser.error('USB endpoint overrides require USB transport')
         if args.ep_out not in range(1, 16) or args.ep_in not in range(0x81, 0x90):
             parser.error('supply both --ep-out (0x01..0x0F) and --ep-in (0x81..0x8F)')
-        if vendor == 'fujitsu' and args.port != 0:
+        if vendor in ('fujitsu', 'sony') and args.port != 0:
             parser.error('USB endpoint overrides replace logical port selection')
-    elif vendor == 'fujitsu' and args.protocol in ('G1', 'G2', 'G3', 'G4') and args.port != 0:
+    elif vendor in ('fujitsu', 'sony') and args.protocol in ('G1', 'G2', 'G3', 'G4') and args.port != 0:
         parser.error(f'{args.protocol} uses --port 0; specify endpoint addresses for another USB pair')
 
     output = args.output

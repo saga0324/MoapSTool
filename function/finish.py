@@ -82,9 +82,10 @@ def wait_reboot(args, before, result, checkpoint):
 
 def run(args):
     require_usb_ids(args)
-    if args.vendor == 'fujitsu' and args.normal_pid is not None:
-        raise ValueError('--normal-pid is for Sharp only; Fujitsu retains the supplied PID')
-    supported = FUJITSU_PROTOCOLS if args.vendor == 'fujitsu' else ('G1', 'G3', 'G4', 'G5')
+    if args.vendor in ('fujitsu', 'sony') and args.normal_pid is not None:
+        raise ValueError(f'--normal-pid is for Sharp only; {args.vendor.capitalize()} retains the supplied PID')
+    supported = (FUJITSU_PROTOCOLS if args.vendor == 'fujitsu'
+                 else (('G2',) if args.vendor == 'sony' else ('G1', 'G3', 'G4', 'G5')))
     if args.protocol not in supported:
         raise ValueError('supported --protocol is required')
     if args.normal_pid is not None and (type(args.normal_pid) is not int or not 0 <= args.normal_pid <= 65535):
@@ -137,15 +138,15 @@ def run(args):
     checkpoint()
     client = None
     try:
-        if args.vendor == 'fujitsu':
+        if args.vendor in ('fujitsu', 'sony'):
             client = MakerCmdClient(args.vid, args.pid, args.timeout, 120, args.verbose,
-                                    protocol=args.protocol, port=args.port)
+                                    protocol=args.protocol, port=args.port, vendor=args.vendor)
             client.connect(negotiate=False)
         else:
             client = make_client(output / 'request', args.timeout, vid=args.vid,
                                   pid=args.pid, protocol=args.protocol, quiet=not args.verbose, **serial_options)
         try:
-            if args.vendor == 'fujitsu':
+            if args.vendor in ('fujitsu', 'sony'):
                 result['finalize_attempted'] = True
                 checkpoint()
                 client.finish()
@@ -252,9 +253,9 @@ def wait_serial_reboot(args, before, result, checkpoint):
 
 
 def main(argv=None):
-    parser = ArgumentParser(description='Finish Sharp/Fujitsu Maker mode and verify reboot.')
+    parser = ArgumentParser(description='Finish Sharp/Fujitsu/Sony Maker mode and verify reboot.')
     vendors = parser.add_subparsers(dest='vendor', required=True)
-    for vendor in ('sharp', 'fujitsu'):
+    for vendor in ('sharp', 'fujitsu', 'sony'):
         command = vendors.add_parser(vendor, help='')
         add_usb_arguments(command)
         add_protocol_argument(command, vendor, required=True)
@@ -263,6 +264,9 @@ def main(argv=None):
                                  help='Sharp PID after reboot (defaults to --pid)')
             command.set_defaults(port=0)
             add_sharp_serial_arguments(command)
+        elif vendor == 'sony':
+            command.set_defaults(normal_pid=None, serial_port=None)
+            command.add_argument('--port', type=int, choices=(0,), default=0)
         else:
             command.set_defaults(normal_pid=None, serial_port=None)
             command.add_argument('--port', type=int, choices=(0, 1, 2), default=0)
@@ -273,6 +277,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.vendor == 'fujitsu' and args.protocol not in FUJITSU_PROTOCOLS:
         parser.error('Fujitsu finish requires --protocol G1|G2|G3|G4|G5')
+    if args.vendor == 'sony' and args.protocol != 'G2':
+        parser.error('Sony finish requires --protocol G2')
     if args.vendor == 'sharp':
         if args.protocol not in ('G1', 'G3', 'G4', 'G5'):
             parser.error('Sharp finish supports --protocol G1|G3|G4|G5')

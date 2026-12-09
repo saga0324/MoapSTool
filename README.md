@@ -1,16 +1,16 @@
 # MoapSTool
 
-`MoapSTool` is a command-line utility for Sharp and Fujitsu **MOAP(Symbian)** feature phones.
+`MoapSTool` is a command-line utility for Sharp, Fujitsu, and Sony Ericsson **MOAP(Symbian)** feature phones.
 
 ## Features
 
-* **Maker Mode & Session Control**: Explicitly enter and exit Sharp and Fujitsu Maker mode (`maker`, `finish`), plus dedicated Sharp `fjmaker` and `shedl` entry commands.
-* **Symbian PDTF Backup, Editing & Restore**: Back up, inspect, unpack, rebuild edited `files/` trees (`build`), prepare restore plans, restore, and reset user data via Symbian `PDTF`.
+* **Maker Mode & Session Control**: Explicitly enter and exit Sharp, Fujitsu, and Sony Ericsson (`G2`) Maker mode (`maker`, `finish`), plus dedicated Sharp `fjmaker` and `shedl` entry commands.
+* **Symbian PDTF Backup, Editing & Restore**: Back up, inspect, unpack, rebuild edited `files/` trees (`build`), prepare restore plans, restore, and reset user data via Symbian `PDTF` (including Sony Ericsson `G2` `F0` PDTF + LZSS archive support, with adding/deleting files in `build`).
 * **Offline CP Encoding & Decoding**: Encode or decode local Symbian CP payloads offline (`cpsencode`, `cpsdecode`).
-* **Version Queries & Raw Protocol Exchange**: Read Sharp and Fujitsu version blocks (`version`), and send/capture raw framed HEX bytes (`raw`).
+* **Version Queries & Raw Protocol Exchange**: Read Sharp, Fujitsu, and Sony Ericsson (`G2` normal-mode route `0x6F`) version blocks (`version`), and send/capture raw framed HEX bytes (`raw`).
 * **Production, Debug & File Manager Settings**: Read or toggle the Sharp production flag (`prdflag`), Sharp G4/Fujitsu NOR debug flag (`dbgflg`), and Sharp File Manager activation key (`filemgrkey`), with automatic NOR settings backup and restore on Fujitsu.
-* **Handset File Operations & System Dump**: Manage handset files on Sharp (`ls`, `copy`, `delete`, `tree`) and Fujitsu (`listpartition`, `listdir`, `pull`, `push`, `mkdir`, `delete`, `setreadonly`), including resumable Fujitsu `Z:` `systemdump`.
-* **Low-Level NV & Memory Access**: Read, dump, and write CCPU NV records and memory (`read`, `write`, `dump`, `memread`, `memdump`, and Fujitsu `memwrite`), printing offset/HEX/ASCII when `--output` is omitted.
+* **Handset File Operations & System Dump**: Manage handset files on Sharp (`ls`, `copy`, `delete`, `tree`), Fujitsu (`listpartition`, `listdir`, `pull`, `push`, `mkdir`, `delete`, `setreadonly`, plus resumable `Z:` `systemdump`), and Sony Ericsson `G2` ADJ mode (`ls`/`listdir`, `pull`, `push`, `mkdir`, `delete`, `errlog`.
+* **Low-Level NV & Memory Access**: Read, dump, and write CCPU NV records and memory (`read`, `write`, `dump`, `memread`, `memdump`, and Fujitsu/Sony `memwrite`), including Sony G2 4-Area NV table dumping (`--table-address`), printing offset/HEX/ASCII when `--output` is omitted.
 
 ## Requirements
 
@@ -32,10 +32,10 @@ python3 MoapSTool.py <vendor> <tool> <action> --help
 ```
 
 ### 2. Vendor, Protocol & Device Selection
-* **`VENDOR`**: Specify `sharp` or `fujitsu`.
-* **Protocol & Logical Port**: Sharp device commands require an explicit `--protocol` (`G3`, `G4`, or `G5`); Fujitsu device commands require `--protocol` (`G1`, `G2`, `G3`, `G4`, or `G5`). Commands that accept `--port` default to logical port `0`.
+* **`VENDOR`**: Specify `sharp`, `fujitsu`, or `sony`.
+* **Protocol & Logical Port**: Sharp device commands require an explicit `--protocol` (`G1`, `G3`, `G4`, or `G5`); Fujitsu device commands require `--protocol` (`G1`, `G2`, `G3`, `G4`, or `G5`); Sony Ericsson device commands require `--protocol G2`. Commands that accept `--port` default to logical port `0`.
 * **Device/Model Selection (Case-Sensitive)**: CP and `pdtf` backup, archive, restore, and reset operations require an explicit, case-sensitive `--device` or `--model` (for example, `SH07F` or `F01E`). Fujitsu `dbgflg` and `systemdump` do not require a model.
-* **Explicit Mode Entry**: Maker mode must be entered explicitly via `sharp maker` or `fujitsu maker`; NV, version, file, and flag commands reuse an existing Maker session. `pdtf` uses its own independent application entry and exit flow.
+* **Explicit Mode Entry**: Maker mode must be entered explicitly via `sharp maker`, `fujitsu maker`, or `sony maker`
 
 ### 3. Common Flags & Platform Notes
 * `-savelog` / `--savelog`: Save UTF-8 `.log` diagnostic files with `TX->`/`RX->` traffic (accepted anywhere after `MoapSTool.py`).
@@ -61,6 +61,10 @@ python3 MoapSTool.py sharp finish --protocol G5 --vid VID --pid PID --normal-pid
 # Fujitsu
 python3 MoapSTool.py fujitsu maker --protocol G5 --vid VID --pid PID
 python3 MoapSTool.py fujitsu finish --protocol G5 --vid VID --pid PID
+
+# Sony Ericsson
+python3 MoapSTool.py sony maker --protocol G2 --vid VID --pid PID
+python3 MoapSTool.py sony finish --protocol G2 --vid VID --pid PID
 ```
 
 ---
@@ -80,6 +84,7 @@ python3 MoapSTool.py sharp pdtf restore plans/phone --protocol G5 --device MODEL
 python3 MoapSTool.py sharp pdtf reset --protocol G5 --device MODEL --vid VID --pid PID --yes
 python3 MoapSTool.py sharp pdtf finish --protocol G5 --vid VID --pid PID --output sessions/pdtf-finish
 python3 MoapSTool.py fujitsu pdtf backup --device MODEL --vid VID --pid PID --protocol G5 --output backups/MODEL
+python3 MoapSTool.py sony pdtf backup --protocol G2 --device MODEL --vid VID --pid PID --output backups/MODEL
 ```
 
 Use `--select`, `--select-list`, `--selector-file`, or `--id` on `backup` for selective export like `--select 'D:\WcdmaMp\Java\'`, or `--in-pdtf` when the handset is already in PDTF.
@@ -105,6 +110,7 @@ python3 MoapSTool.py VENDOR pdtf cpsdecode data.cp --model MODEL --id KEITAIWORL
 python3 MoapSTool.py sharp version --protocol G5 --vid VID --pid PID
 python3 MoapSTool.py sharp version --protocol G4 --vid VID --pid PID
 python3 MoapSTool.py fujitsu version --protocol G5 --vid VID --pid PID
+python3 MoapSTool.py sony version --protocol G2 --vid VID --pid PID
 ```
 
 #### Send & Capture Raw Wire HEX
@@ -183,6 +189,17 @@ python3 MoapSTool.py fujitsu fs --vid VID --pid PID --protocol G4 systemdump --o
 python3 MoapSTool.py fujitsu fs --vid VID --pid PID --protocol G4 systemdump --output dumps/system --resume
 ```
 
+#### Sony Ericsson Handset Files
+
+```bash
+python3 MoapSTool.py sony fs ls C: --vid VID --pid PID --protocol G2
+python3 MoapSTool.py sony fs pull C:/Data/file.bin file.bin --vid VID --pid PID --protocol G2
+python3 MoapSTool.py sony fs push local.bin D:/Test/new.bin --vid VID --pid PID --protocol G2
+python3 MoapSTool.py sony fs mkdir D:/Test/Sub --vid VID --pid PID --protocol G2
+python3 MoapSTool.py sony fs delete D:/Test/new.bin --yes --vid VID --pid PID --protocol G2
+python3 MoapSTool.py sony fs errlog error_logs.txt --vid VID --pid PID --protocol G2
+```
+
 ---
 
 ### 7. Raw NV & Memory Read, Dump & Write
@@ -204,4 +221,9 @@ python3 MoapSTool.py fujitsu nv --vid VID --pid PID --protocol G5 dump --table-a
 python3 MoapSTool.py fujitsu nv --vid VID --pid PID --protocol G5 memread 2 0x100000 16
 python3 MoapSTool.py fujitsu nv --vid VID --pid PID --protocol G5 memdump 0x100000 4096 --output memory.bin
 python3 MoapSTool.py fujitsu nv --vid VID --pid PID --protocol G5 memwrite 2 0x100000 HEX_BYTES --yes
+
+# Sony Ericsson
+python3 MoapSTool.py sony nv --vid VID --pid PID --protocol G2 read 1 1 1 0 16
+python3 MoapSTool.py sony nv --vid VID --pid PID --protocol G2 dump --table-address 0x64AC8124 --output dumps/so906i_nv
+python3 MoapSTool.py sony nv --vid VID --pid PID --protocol G2 memread 2 0x64AC8124 16
 ```

@@ -15,7 +15,8 @@ import time
 from pathlib import Path
 
 VERSION = "0.4.0"
-TLPC = {"status": 0x10, "export": 0x20, "import": 0x30}
+TLPC = {"status": 0x10, "export": 0x20, "import": 0x30, "reset": 0x40}
+TLPC_READY_REPLY = {"export": "28a0", "import": "38c0", "reset": "48e0"}
 
 
 class AckError(ProbeError):
@@ -41,7 +42,7 @@ class PdtfSwitch:
         if self.attempted:
             return
         now = time.monotonic() if now is None else now
-        expected = "28a0" if self.args.request == "export" else "38c0"
+        expected = TLPC_READY_REPLY.get(self.args.request, "38c0")
         response = (packet is not None and packet["route_hex"] == "feff6d"
                     and packet["payload_hex"] == expected)
         delay = None if getattr(self.args, "require_preparation", False) else self.args.switch_after_seconds
@@ -593,7 +594,7 @@ def main(argv=None, *, result_sink=None):
             f"Normal wire: {frame(NORMAL_ROUTE, bytes((TLPC[args.request],)), args.normal_endian).hex(' ').upper()}",
             f"ModeInfo wire: {mode_info_wire}",
             *([f"ModeSwitch wire: {mode_switch_wire}"]
-              if args.request in ("export", "import") else []),
+              if args.request in ("export", "import", "reset") else []),
         ]
         console("\n".join(lines))
         return 0
