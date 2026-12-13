@@ -309,22 +309,30 @@ class Session:
         self.send(codec.set_id(identity, max_len=max_id_length(self.args)))
         self.wait('id-accepted')
 
-    def finish(self):
+    def finish(self, *, sony_mode_control=False):
         result = dict(request_attempted=True,request_written=False,finalize_reply_seen=False)
         try:
-            if uses_sony_g2(self.args):
-                self.send(sony_codec.mode_control(0))
-                result['request_written'] = True
-                try:
+            if getattr(self, 'args', None) is not None and uses_sony_g2(self.args):
+                if sony_mode_control:
+                    self.send(sony_codec.mode_control(0))
+                    result['request_written'] = True
                     reply = _wait_sony_g2(self, self.log, {'mode-control-reply', 'mode-change-zero'},
                                           min(self.args.response_timeout, 15.0),
                                           ignore_mode_zero=False)
-                    if reply['kind'] == 'mode-control-reply' and reply.get('status', 0) != 0:
-                        raise FormatError(f"Sony G2 PDTF mode_control(0) rejected: status=0x{reply['status']:02X}")
+                    if reply['kind'] == 'mode-control-reply':
+                        if reply.get('status', 0) != 0:
+                            raise FormatError(f"Sony G2 PDTF mode_control(0) rejected: status=0x{reply['status']:02X}")
+                        result['mode_control_acknowledged'] = True
+                        self.send(sony_codec.mode_change_zero())
+                        _wait_sony_g2(self, self.log, {'mode-change-zero'},
+                                      min(self.args.response_timeout, 15.0),
+                                      ignore_mode_zero=False)
                     result['finalize_reply_seen'] = True
-                except TimeoutError:
+                else:
                     self.send(sony_codec.mode_change_zero())
-                    _wait_sony_g2(self, self.log, {'mode-change-zero'}, min(self.args.response_timeout, 15.0),
+                    result['request_written'] = True
+                    _wait_sony_g2(self, self.log, {'mode-change-zero'},
+                                  min(self.args.response_timeout, 15.0),
                                   ignore_mode_zero=False)
                     result['finalize_reply_seen'] = True
             else:
@@ -390,9 +398,9 @@ def finish_existing(args,root=None):
     return result
 
 
-def finish_transfer(session,result):
+def finish_transfer(session,result,**finish_kwargs):
     console('Exiting PDTF after transfer...', file=sys.stderr, flush=True)
-    result['exit'] = session.finish()
+    result['exit'] = session.finish(**finish_kwargs)
     if not result['exit']['finalize_reply_seen']:
         console('PDTF exit unconfirmed. Transfer record saved.', failed=True, file=sys.stderr, flush=True)
 
@@ -796,7 +804,7 @@ def reset_device_sony_g2(args, output=None, apply=False):
             checkpoint()
             result['finalize_attempted'] = True
             checkpoint()
-            result['exit'] = session.finish()
+            result['exit'] = session.finish(sony_mode_control=True)
             checkpoint()
         if not result['exit'].get('request_attempted'):
             raise FormatError('reset acknowledged, but exit was not attempted')
@@ -950,7 +958,7 @@ def upload_sony_g2(args, root, output=None, apply=False, *, prepared_here=False)
                 confirmed_bytes=plan['bytes'],
                 confirmed_frames=frames,
             )
-            finish_transfer(session, result)
+            finish_transfer(session, result, sony_mode_control=True)
         return result
     except BaseException as exc:
         result['error'] = repr(exc)
