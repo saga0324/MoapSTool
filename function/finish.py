@@ -149,7 +149,9 @@ def run(args):
             if args.vendor in ('fujitsu', 'sony'):
                 result['finalize_attempted'] = True
                 checkpoint()
-                client.finish()
+                finish_result = client.finish()
+                if isinstance(finish_result, dict):
+                    result.update(finish_result)
                 result['finalize_written'] = True
             else:
                 result.update(client.finish())

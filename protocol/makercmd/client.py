@@ -33,8 +33,11 @@ EP_CONTROL_REPLY = 0x81
 READ_SIZE = 4096
 REBOOT_SETTLE_SECONDS = 60
 G5_VERSION_SETTLE_SECONDS = 30
+FUJITSU_G5_END_RESPONSE_TIMEOUT_MS = 5000
+FUJITSU_G5_END_OBSERVATION_IDENTITY = (0x04C5, 0x1285)
 REQUEST_MAGIC = b"\x55\x56\x42"
 RESPONSE_MAGIC = b"\x56\x55\x42"
+FUJITSU_G5_END_FRAME = RESPONSE_MAGIC + b"\x00\x03\xc1\x01\x00"
 
 
 def is_usb_timeout(exc: BaseException) -> bool:
@@ -627,12 +630,97 @@ class MakerCmdClient(MakerFiles):
         return response
 
 
-    def finish(self) -> None:
+    def _observe_fujitsu_g5_end_response(self) -> dict:
+        """Observe bounded bulk-IN traffic after END without asserting ACK semantics."""
+        timeout_ms = min(self.timeout_ms, FUJITSU_G5_END_RESPONSE_TIMEOUT_MS)
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        result = {
+            "end_response_observation": "timeout",
+            "end_response_observation_timeout_ms": timeout_ms,
+            "end_response_marker_observed": False,
+            "end_response_unexpected_frames": [],
+            "end_response_unexpected_frame_count": 0,
+            "end_response_framing_errors": [],
+        }
+        while True:
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                partial = bytes(self.reader.buffer)
+                result["end_response_partial_frame_hex"] = partial.hex()
+                result["end_response_observation"] = (
+                    "timeout_with_partial_frame" if partial else "timeout_no_complete_frame"
+                )
+                return result
+            try:
+                raw = self._read_frame(timeout_ms=remaining_ms)
+            except ResponseTimeout:
+                partial = bytes(self.reader.buffer)
+                result["end_response_partial_frame_hex"] = partial.hex()
+                result["end_response_observation"] = (
+                    "timeout_with_partial_frame" if partial else "timeout_no_complete_frame"
+                )
+                return result
+            except ProtocolError as exc:
+                errors = result["end_response_framing_errors"]
+                if len(errors) < 16:
+                    errors.append(str(exc))
+                result["end_response_observation"] = "malformed_frame_seen_waiting"
+                continue
+            except TransportError as exc:
+                result["end_response_observation"] = "transport_error"
+                result["end_response_transport_error"] = str(exc)
+                result["end_response_partial_frame_hex"] = bytes(self.reader.buffer).hex()
+                return result
+
+            if len(raw) < 5 or raw[:3] not in (RESPONSE_MAGIC, REQUEST_MAGIC):
+                error = f"unexpected Maker frame header: {raw[:5].hex()}"
+                errors = result["end_response_framing_errors"]
+                if len(errors) < 16:
+                    errors.append(error)
+                result["end_response_observation"] = "malformed_frame_seen_waiting"
+                continue
+            declared = int.from_bytes(raw[3:5], "big")
+            if len(raw) != 5 + declared:
+                error = f"Maker frame length mismatch: declared {declared}, received {len(raw) - 5}"
+                errors = result["end_response_framing_errors"]
+                if len(errors) < 16:
+                    errors.append(error)
+                result["end_response_observation"] = "malformed_frame_seen_waiting"
+                continue
+
+            if raw == FUJITSU_G5_END_FRAME:
+                result["end_response_marker_observed"] = True
+                result["end_response_observation"] = "device_route_c10100_observed_after_end"
+                result["end_response_frame_hex"] = raw.hex()
+                self.log("Device-route C1 01 00 observed after END; protocol meaning is unconfirmed")
+                return result
+
+            if raw.startswith(REQUEST_MAGIC):
+                result["end_response_observation"] = "host_route_echo_seen_waiting"
+                self.log("Host-route frame observed during END window; continuing bounded bulk-IN observation")
+            else:
+                result["end_response_observation"] = "unexpected_frame_seen_waiting"
+                self.log(f"Unexpected Maker frame during END observation: {raw.hex()}", failed=True)
+            result["end_response_unexpected_frame_count"] += 1
+            frames = result["end_response_unexpected_frames"]
+            if len(frames) < 16:
+                frames.append(raw.hex())
+
+    def finish(self) -> dict | None:
         payload = b"\xc1\x01\x00"
+        observe_end_response = (
+            self.vendor == "fujitsu" and self.protocol == "G5"
+            and (self.vid, self.pid) == FUJITSU_G5_END_OBSERVATION_IDENTITY
+        )
+        result = {}
         try:
             self.log("Sending Maker END/reset C10100")
             self._write_raw(mask_packet(REQUEST_MAGIC + b"\x00\x03" + payload))
+            if observe_end_response:
+                result["end_write_completed"] = True
+                result.update(self._observe_fujitsu_g5_end_response())
         finally:
             self.close()
+        return result if observe_end_response else None
 
 

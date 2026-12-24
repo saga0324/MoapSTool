@@ -1,0 +1,16 @@
+{
+  "description": "Sanitized observed END-to-device-route-C1-01-00 latencies; no raw USB capture or handset identifier.",
+  "model": "Fujitsu F-04D",
+  "protocol": "G5",
+  "unit": "milliseconds",
+  "observed_sessions": [
+    {"session": "sample_1", "latency": 8.200},
+    {"session": "sample_2", "latency": 5.482},
+    {"session": "sample_3", "latency": 9.298},
+    {"session": "sample_4", "latency": 8.387},
+    {"session": "sample_5", "latency": 24.468},
+    {"session": "sample_6", "latency": 20.899},
+    {"session": "sample_7", "latency": 19.064},
+    {"session": "sample_8", "latency": 18.770}
+  ]
+}
